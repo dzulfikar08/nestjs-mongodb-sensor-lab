@@ -1,0 +1,23 @@
+# Local infrastructure: MongoDB and an MQTT broker (the "gateway" side).
+# Host ports are 27018 and 1884 so they don't clash with anything already on 27017/1883.
+services:
+  mongo:
+    image: mongo:8
+    ports: ["127.0.0.1:27018:27017"]
+    volumes: [mongo-data:/data/db]
+  mqtt:
+    image: eclipse-mosquitto:2
+    ports: ["127.0.0.1:1884:1883"]
+    volumes: [./infra/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro]
+  # Only for bench/storage.ts: docker compose --profile bench up -d clickhouse
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.11.15.10
+    profiles: [bench]
+    ports: ["127.0.0.1:8124:8123"]
+    environment:
+      CLICKHOUSE_USER: bench
+      CLICKHOUSE_PASSWORD: bench
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+volumes:
+  mongo-data:
