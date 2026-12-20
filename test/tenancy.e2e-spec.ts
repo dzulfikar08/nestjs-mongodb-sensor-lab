@@ -9,6 +9,7 @@ import mongoose, { type Connection } from 'mongoose';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { AppModule } from '../src/app.module.js';
+import { DevicesService } from '../src/devices/devices.service.js';
 
 describe('tenant isolation (e2e)', () => {
   let app: INestApplication;
@@ -71,6 +72,81 @@ describe('tenant isolation (e2e)', () => {
       .set('x-api-key', b.apiKey)
       .send({ eurid: '0501A2B3', eep: 'A5-02-05', name: 'Mine now' })
       .expect(409);
+  });
+
+  it('soft-deletes a device, frees its radio ID and can restore it', async () => {
+    const http = request(server());
+    const tenant = async (name: string) =>
+      (await http.post('/tenants').set(admin).send({ name }).expect(201))
+        .body as Tenant;
+    const a = { 'x-api-key': (await tenant('SA')).apiKey };
+    const b = { 'x-api-key': (await tenant('SB')).apiKey };
+    const eurid = '0501D0D0';
+    const conn = app.get<Connection>(getConnectionToken());
+    const rows = () => conn.collection('devices').countDocuments({ eurid });
+
+    await http
+      .post('/devices')
+      .set(a)
+      .send({ eurid, eep: 'A5-02-05', name: 'Lobby' })
+      .expect(201);
+    await http.delete(`/devices/${eurid}`).set(a).expect(204);
+
+    // Gone from the API, but the row is kept.
+    await http.get(`/devices/${eurid}`).set(a).expect(404);
+    await http.get(`/devices/${eurid}/readings`).set(a).expect(404);
+    await http.delete(`/devices/${eurid}`).set(a).expect(404);
+    expect((await http.get('/devices').set(a).expect(200)).body).toEqual([]);
+    const deleted = (await http.get('/devices/deleted').set(a).expect(200))
+      .body as { eurid: string; deletedAt?: string }[];
+    expect(deleted.map((d) => d.eurid)).toEqual([eurid]);
+    expect(deleted[0].deletedAt).toBeString();
+    expect(await rows()).toBe(1);
+
+    // Another tenant can't see or restore it.
+    expect(
+      (await http.get('/devices/deleted').set(b).expect(200)).body,
+    ).toEqual([]);
+    await http.post(`/devices/${eurid}/restore`).set(b).expect(404);
+
+    // The radio ID is free again: B commissions it, so A's restore conflicts.
+    await http
+      .post('/devices')
+      .set(b)
+      .send({ eurid, eep: 'A5-02-05', name: 'Moved here' })
+      .expect(201);
+    await http.post(`/devices/${eurid}/restore`).set(a).expect(409);
+    expect(await rows()).toBe(2);
+
+    // Once B lets it go, A gets the old device back, name and all.
+    await http.delete(`/devices/${eurid}`).set(b).expect(204);
+    const restored = (
+      await http.post(`/devices/${eurid}/restore`).set(a).expect(200)
+    ).body as Record<string, unknown>;
+    expect(restored).toEqual({ eurid, eep: 'A5-02-05', name: 'Lobby' });
+    await http.get(`/devices/${eurid}`).set(a).expect(200);
+    expect(
+      (await http.get('/devices/deleted').set(a).expect(200)).body,
+    ).toEqual([]);
+    await http.post(`/devices/${eurid}/restore`).set(a).expect(404);
+  });
+
+  it('drops the unique index from before soft delete', async () => {
+    const devices = app
+      .get<Connection>(getConnectionToken())
+      .collection('devices');
+    const names = (await devices.indexes()).map((i) => i.name);
+    expect(names).toContain('eurid_live');
+    expect(names).not.toContain('eurid_1');
+
+    // A database from before soft delete: one row per radio ID, and the old index
+    // beside the new one. Startup drops the old one.
+    await devices.deleteMany({ deletedAt: { $ne: null } });
+    await devices.createIndex({ eurid: 1 }, { unique: true, name: 'eurid_1' });
+    await app.get(DevicesService).onModuleInit();
+    expect((await devices.indexes()).map((i) => i.name)).not.toContain(
+      'eurid_1',
+    );
   });
 
   it('rejects requests without a valid key', async () => {
@@ -138,6 +214,9 @@ describe('tenant isolation (e2e)', () => {
       expect(responses('/devices/{eurid}/readings/series', 'get')).toContain(
         code,
       );
+    }
+    for (const code of ['200', '401', '404', '409']) {
+      expect(responses('/devices/{eurid}/restore', 'post')).toContain(code);
     }
 
     // The real bodies have exactly the documented fields.

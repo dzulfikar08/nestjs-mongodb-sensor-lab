@@ -51,6 +51,8 @@ export class DeviceDto {
   })
   lastValues?: Record<string, number | boolean>;
   @ApiPropertyOptional({ example: -62 }) lastRssi?: number;
+  @ApiPropertyOptional({ description: 'Set only on deleted devices' })
+  deletedAt?: Date;
 
   static from(device: Device): DeviceDto {
     return {
@@ -61,6 +63,7 @@ export class DeviceDto {
       lastSeenAt: device.lastSeenAt,
       lastValues: device.lastValues,
       lastRssi: device.lastRssi,
+      deletedAt: device.deletedAt ?? undefined,
     };
   }
 }

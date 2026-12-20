@@ -79,6 +79,14 @@ curl -H "x-admin-token: change-me" localhost:3000/ingest/stats
 
 Or open http://localhost:3000/docs, click Authorize and paste the key.
 
+Deleting a device is a soft delete. It disappears from the API, its readings stay until their 30-day TTL, and the radio ID can be commissioned again by any tenant. Ingest keeps accepting it for up to 30 s (the device cache):
+
+```bash
+curl -X DELETE -H "x-api-key: $KEY" localhost:3000/devices/$DEV
+curl -H "x-api-key: $KEY" localhost:3000/devices/deleted                 # newest first
+curl -X POST -H "x-api-key: $KEY" localhost:3000/devices/$DEV/restore   # 409 if commissioned again since
+```
+
 | Command             |                                                                                                                                                   |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `bun test`          | unit tests: profile decoders, telegram parser, config parsing                                                                                     |
@@ -226,17 +234,19 @@ Dev only, on purpose:
 
 ## Where each MongoDB idea lives
 
-| Idea                                                                                        | Where                                                         |
-| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| Schema classes with `@Schema`/`@Prop` (Mongoose)                                            | `src/*/*.schema.ts`                                           |
-| Unique index, with the duplicate-key error mapped to 409 instead of checking first          | `device.schema.ts`, `DevicesService.commission`               |
-| Every query scoped to the tenant, so another tenant's device is simply not found            | `DevicesService`, `ReadingsService`                           |
-| **Time-series collection** (`timeField`, `metaField`, `granularity`, TTL)                   | `src/readings/reading.schema.ts`                              |
-| Compound indexes that match the queries                                                     | bottom of `reading.schema.ts` and `device.schema.ts`          |
-| Aggregation: `$match` → `$group` by `$dateTrunc` → `$sort`, with the field name whitelisted | `ReadingsService.series`                                      |
-| Batched writes: unordered `insertMany`, `bulkWrite`                                         | `ReadingsWriter.insertBatch`, `DevicesService.recordLastSeen` |
-| A unique key beside a time series, which can't have one                                     | `ReadingsWriter.claimKeys`                                    |
-| `.lean()` and projections on read paths                                                     | `devices.service.ts`, `readings.service.ts`                   |
+| Idea                                                                                         | Where                                                         |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Schema classes with `@Schema`/`@Prop` (Mongoose)                                             | `src/*/*.schema.ts`                                           |
+| Unique index, with the duplicate-key error mapped to 409 instead of checking first           | `device.schema.ts`, `DevicesService.commission`               |
+| Soft delete: a partial unique index (`deletedAt: null`), so only live devices must be unique | `device.schema.ts`, `DevicesService.remove`/`restore`         |
+| Replacing an index: Mongoose builds new ones but never drops old ones                        | `DevicesService.onModuleInit`                                 |
+| Every query scoped to the tenant, so another tenant's device is simply not found             | `DevicesService`, `ReadingsService`                           |
+| **Time-series collection** (`timeField`, `metaField`, `granularity`, TTL)                    | `src/readings/reading.schema.ts`                              |
+| Compound indexes that match the queries                                                      | bottom of `reading.schema.ts` and `device.schema.ts`          |
+| Aggregation: `$match` → `$group` by `$dateTrunc` → `$sort`, with the field name whitelisted  | `ReadingsService.series`                                      |
+| Batched writes: unordered `insertMany`, `bulkWrite`                                          | `ReadingsWriter.insertBatch`, `DevicesService.recordLastSeen` |
+| A unique key beside a time series, which can't have one                                      | `ReadingsWriter.claimKeys`                                    |
+| `.lean()` and projections on read paths                                                      | `devices.service.ts`, `readings.service.ts`                   |
 
 Look inside with `docker compose exec mongo mongosh sensorgrid`, then for example `db.readings.find().limit(3)` and `db.readings.getIndexes()`. To see whether the index is used: `db.readings.find({"meta.deviceId": "<eurid>"}).sort({ts:-1}).explain("executionStats")`.
 

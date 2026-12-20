@@ -1,14 +1,19 @@
 import {
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, mongo, Types } from 'mongoose';
-import { Device } from './device.schema.js';
+import { Device, OLD_EURID_INDEX } from './device.schema.js';
 import { CommissionDeviceDto } from './dto.js';
 
 const DUPLICATE_KEY = 11000;
+const INDEX_NOT_FOUND = 27;
+const NAMESPACE_NOT_FOUND = 26;
+const LIVE = { deletedAt: null };
 
 export interface LastSeen {
   eurid: string;
@@ -18,10 +23,26 @@ export interface LastSeen {
 }
 
 @Injectable()
-export class DevicesService {
+export class DevicesService implements OnModuleInit {
+  private readonly log = new Logger(DevicesService.name);
+
   constructor(
     @InjectModel(Device.name) private readonly devices: Model<Device>,
   ) {}
+
+  // Databases from before soft delete have a unique index over every row, which would
+  // block commissioning a radio ID again after a delete. Mongoose builds the new index
+  // but never drops old ones, so drop it here. Safe with several replicas starting at
+  // once: whoever loses the race gets "index not found".
+  async onModuleInit(): Promise<void> {
+    try {
+      await this.devices.collection.dropIndex(OLD_EURID_INDEX);
+      this.log.log(`dropped the old ${OLD_EURID_INDEX} index (soft delete)`);
+    } catch (err) {
+      const code = (err as { code?: number }).code;
+      if (code !== INDEX_NOT_FOUND && code !== NAMESPACE_NOT_FOUND) throw err;
+    }
+  }
 
   // Insert and map the unique-index violation to 409. Checking first would let two
   // concurrent requests both pass the check.
@@ -50,8 +71,19 @@ export class DevicesService {
 
   list(tenantId: string): Promise<Device[]> {
     return this.devices
-      .find({ tenantId: new Types.ObjectId(tenantId) })
+      .find({ tenantId: new Types.ObjectId(tenantId), ...LIVE })
       .sort({ name: 1 })
+      .lean();
+  }
+
+  // The tenant's deleted devices, newest first, so a delete can be undone.
+  listDeleted(tenantId: string): Promise<Device[]> {
+    return this.devices
+      .find({
+        tenantId: new Types.ObjectId(tenantId),
+        deletedAt: { $ne: null },
+      })
+      .sort({ deletedAt: -1 })
       .lean();
   }
 
@@ -64,15 +96,49 @@ export class DevicesService {
     return device;
   }
 
+  // Soft delete. Ingest stops accepting the device once its cache entry expires
+  // (up to 30 s, see telegram-processor.ts); its readings stay until their TTL.
   async remove(tenantId: string, eurid: string): Promise<void> {
-    const res = await this.devices.deleteOne(this.owned(tenantId, eurid));
-    if (res.deletedCount === 0)
+    const res = await this.devices.updateOne(this.owned(tenantId, eurid), {
+      $set: { deletedAt: new Date() },
+    });
+    if (res.matchedCount === 0)
       throw new NotFoundException(`device ${eurid} not found`);
+  }
+
+  // Undoes the most recent delete of this EURID. 409 if the radio ID has been
+  // commissioned again since: the partial unique index refuses a second live copy.
+  async restore(tenantId: string, eurid: string): Promise<Device> {
+    try {
+      const device = await this.devices
+        .findOneAndUpdate(
+          {
+            tenantId: new Types.ObjectId(tenantId),
+            eurid: eurid.toUpperCase(),
+            deletedAt: { $ne: null },
+          },
+          { $set: { deletedAt: null } },
+          { sort: { deletedAt: -1 }, returnDocument: 'after' },
+        )
+        .lean();
+      if (!device)
+        throw new NotFoundException(`no deleted device ${eurid} to restore`);
+      return device;
+    } catch (err) {
+      if (err instanceof mongo.MongoServerError && err.code === DUPLICATE_KEY) {
+        throw new ConflictException(
+          `device ${eurid} has been commissioned again since it was deleted`,
+        );
+      }
+      throw err;
+    }
   }
 
   // Used by ingest: no tenant filter, because the radio ID is what identifies the device.
   findForIngest(eurid: string) {
-    return this.devices.findOne({ eurid }, { tenantId: 1, eep: 1 }).lean();
+    return this.devices
+      .findOne({ eurid, ...LIVE }, { tenantId: 1, eep: 1 })
+      .lean();
   }
 
   async recordLastSeen(updates: LastSeen[]): Promise<void> {
@@ -80,7 +146,8 @@ export class DevicesService {
     await this.devices.bulkWrite(
       updates.map((u) => ({
         updateOne: {
-          filter: { eurid: u.eurid },
+          // Live only: a deleted copy of the same radio ID must not get the update.
+          filter: { eurid: u.eurid, ...LIVE },
           update: {
             $set: { lastSeenAt: u.at, lastValues: u.values, lastRssi: u.rssi },
           },
@@ -90,10 +157,12 @@ export class DevicesService {
     );
   }
 
+  // Every lookup by the API: this tenant's live device. Deleted ones are "not found".
   private owned(tenantId: string, eurid: string) {
     return {
       tenantId: new Types.ObjectId(tenantId),
       eurid: eurid.toUpperCase(),
+      ...LIVE,
     };
   }
 }

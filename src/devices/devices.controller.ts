@@ -58,6 +58,18 @@ export class DevicesController {
     return (await this.devices.list(tenantId)).map((d) => DeviceDto.from(d));
   }
 
+  // Declared before ':eurid' so 'deleted' isn't taken for a radio ID.
+  @Get('deleted')
+  @ApiOkResponse({
+    type: [DeviceDto],
+    description: 'Soft-deleted devices, newest first',
+  })
+  async listDeleted(@TenantId() tenantId: string): Promise<DeviceDto[]> {
+    return (await this.devices.listDeleted(tenantId)).map((d) =>
+      DeviceDto.from(d),
+    );
+  }
+
   @Get(':eurid')
   @ApiOkResponse({ type: DeviceDto })
   @ApiNotFoundResponse({
@@ -73,7 +85,9 @@ export class DevicesController {
 
   @Delete(':eurid')
   @HttpCode(204)
-  @ApiNoContentResponse()
+  @ApiNoContentResponse({
+    description: 'Soft-deleted: listed under /devices/deleted, can be restored',
+  })
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
     description: 'No such device for this tenant',
@@ -83,5 +97,23 @@ export class DevicesController {
     @Param('eurid') eurid: string,
   ): Promise<void> {
     return this.devices.remove(tenantId, eurid);
+  }
+
+  @Post(':eurid/restore')
+  @HttpCode(200)
+  @ApiOkResponse({ type: DeviceDto })
+  @ApiNotFoundResponse({
+    type: ErrorResponseDto,
+    description: 'No deleted device with this EURID for this tenant',
+  })
+  @ApiConflictResponse({
+    type: ErrorResponseDto,
+    description: 'The EURID has been commissioned again since the delete',
+  })
+  async restore(
+    @TenantId() tenantId: string,
+    @Param('eurid') eurid: string,
+  ): Promise<DeviceDto> {
+    return DeviceDto.from(await this.devices.restore(tenantId, eurid));
   }
 }
