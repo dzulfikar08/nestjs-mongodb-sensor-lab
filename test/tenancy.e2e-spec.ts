@@ -1,14 +1,20 @@
-// Needs the local Mongo from docker-compose (npm run infra:up). Uses its own database,
-// set in vitest.config.e2e.ts.
+// Needs the local Mongo from docker-compose (bun run infra:up). Uses its own database,
+// set in test/e2e-env.ts.
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { INestApplication } from '@nestjs/common';
 import { getConnectionToken } from '@nestjs/mongoose';
 import { Test } from '@nestjs/testing';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import mongoose, { type Connection } from 'mongoose';
 import request from 'supertest';
+import type { App } from 'supertest/types.js';
 import { AppModule } from '../src/app.module.js';
 
 describe('tenant isolation (e2e)', () => {
   let app: INestApplication;
+  // getHttpServer() is typed any; name the type once here.
+  const server = () => app.getHttpServer() as App;
+  type Tenant = { id: string; apiKey: string };
   const admin = { 'x-admin-token': 'test-admin' };
 
   beforeAll(async () => {
@@ -32,13 +38,13 @@ describe('tenant isolation (e2e)', () => {
   });
 
   it("one tenant cannot see or delete another tenant's device", async () => {
-    const http = request(app.getHttpServer());
+    const http = request(server());
     const a = (
       await http.post('/tenants').set(admin).send({ name: 'A' }).expect(201)
-    ).body;
+    ).body as Tenant;
     const b = (
       await http.post('/tenants').set(admin).send({ name: 'B' }).expect(201)
-    ).body;
+    ).body as Tenant;
 
     await http
       .post('/devices')
@@ -48,7 +54,7 @@ describe('tenant isolation (e2e)', () => {
 
     const own = (
       await http.get('/devices/0501A2B3').set('x-api-key', a.apiKey).expect(200)
-    ).body;
+    ).body as Record<string, unknown>;
     // The response is the API's shape, not the MongoDB document.
     expect(own).toEqual({ eurid: '0501A2B3', eep: 'A5-02-05', name: 'Lobby' });
     await http.get('/devices/0501A2B3').set('x-api-key', b.apiKey).expect(404);
@@ -68,22 +74,19 @@ describe('tenant isolation (e2e)', () => {
   });
 
   it('rejects requests without a valid key', async () => {
-    await request(app.getHttpServer()).get('/devices').expect(401);
-    await request(app.getHttpServer())
+    await request(server()).get('/devices').expect(401);
+    await request(server())
       .get('/devices')
       .set('x-api-key', 'nope')
       .expect(401);
-    await request(app.getHttpServer())
-      .post('/tenants')
-      .send({ name: 'x' })
-      .expect(401);
+    await request(server()).post('/tenants').send({ name: 'x' }).expect(401);
   });
 
   it('validates request bodies and queries', async () => {
-    const http = request(app.getHttpServer());
+    const http = request(server());
     const { apiKey } = (
       await http.post('/tenants').set(admin).send({ name: 'C' }).expect(201)
-    ).body;
+    ).body as Tenant;
     await http
       .post('/devices')
       .set('x-api-key', apiKey)
@@ -117,12 +120,48 @@ describe('tenant isolation (e2e)', () => {
       .expect(400);
   });
 
+  it('sends errors in the shape /docs documents', async () => {
+    const spec = SwaggerModule.createDocument(
+      app,
+      new DocumentBuilder().build(),
+    );
+    const schema = spec.components?.schemas?.ErrorResponseDto as {
+      properties: Record<string, unknown>;
+    };
+    const documented = Object.keys(schema.properties).sort();
+    const responses = (path: string, method: 'get' | 'post' | 'delete') =>
+      Object.keys(spec.paths[path]?.[method]?.responses ?? {});
+    for (const code of ['201', '400', '401', '409']) {
+      expect(responses('/devices', 'post')).toContain(code);
+    }
+    for (const code of ['200', '400', '401', '404']) {
+      expect(responses('/devices/{eurid}/readings/series', 'get')).toContain(
+        code,
+      );
+    }
+
+    // The real bodies have exactly the documented fields.
+    const http = request(server());
+    const { apiKey } = (
+      await http.post('/tenants').set(admin).send({ name: 'D' }).expect(201)
+    ).body as Tenant;
+    const key = { 'x-api-key': apiKey };
+    const device = { eurid: '0501A2C0', eep: 'A5-02-05', name: 'x' };
+    await http.post('/devices').set(key).send(device).expect(201);
+    const errors = [
+      await http.get('/devices').expect(401),
+      await http.post('/tenants').send({ name: 'x' }).expect(401),
+      await http.post('/devices').set(key).send({}).expect(400),
+      await http.get('/devices/0501FFFF').set(key).expect(404),
+      await http.post('/devices').set(key).send(device).expect(409),
+    ];
+    for (const res of errors) {
+      expect(Object.keys(res.body as object).sort()).toEqual(documented);
+    }
+  });
+
   it('answers health and readiness', async () => {
-    await request(app.getHttpServer())
-      .get('/health')
-      .expect(200, { status: 'ok' });
-    await request(app.getHttpServer())
-      .get('/ready')
-      .expect(200, { status: 'ok' });
+    await request(server()).get('/health').expect(200, { status: 'ok' });
+    await request(server()).get('/ready').expect(200, { status: 'ok' });
   });
 });

@@ -18,14 +18,7 @@
     "skipLibCheck": true,
     "strict": true,
     "strictPropertyInitialization": false,
-    "types": [
-      "vitest/globals",
-      "node"
-    ]
+    "types": ["bun"]
   },
-  "exclude": [
-    "node_modules",
-    "dist",
-    "bench"
-  ]
+  "exclude": ["node_modules", "dist", "bench"]
 }

@@ -1,3 +1,4 @@
+import { describe, expect, it } from 'bun:test';
 import { flag, int, oneOf, required } from './env.js';
 
 describe('env parsers', () => {

@@ -1,0 +1,12 @@
+[lint]
+typeAware = true # rules that need types, e.g. no-floating-promises
+# bench/ is the code behind the published numbers: kept as measured (tsconfig excludes it too).
+ignorePatterns = ["bench/"]
+
+[lint.rules]
+"@typescript-eslint/no-explicit-any" = "off"
+"@typescript-eslint/no-floating-promises" = "error"
+
+[fmt]
+singleQuote = true
+trailingComma = "all"

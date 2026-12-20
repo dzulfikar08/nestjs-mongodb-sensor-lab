@@ -15,13 +15,13 @@ The benchmarks in [`bench/`](bench/README.md) are written up on my blog:
 
 Some numbers from them, all on one laptop:
 
-| | |
-|---|---|
-| Backlog drain, one NestJS process | about 24,600 telegrams/s, limited by Node's one thread |
-| Time-series inserts, 1 writer, batches of 1,000 | 87,479/s from 10 devices, 6,718/s from 1,000 devices |
-| MongoDB CPU per million readings, live | 220 CPU-s writing every second, 35 writing every 60 s sorted by device |
-| A month of 1,000 sensors | 18.9 MB in the time series, 213 MB in a plain collection |
-| Duplicates from overlapping gateways | 80 extra per 100 readings without dedupe, 0 to 35 with it |
+|                                                 |                                                                        |
+| ----------------------------------------------- | ---------------------------------------------------------------------- |
+| Backlog drain, one NestJS process               | about 24,600 telegrams/s, limited by Node's one thread                 |
+| Time-series inserts, 1 writer, batches of 1,000 | 87,479/s from 10 devices, 6,718/s from 1,000 devices                   |
+| MongoDB CPU per million readings, live          | 220 CPU-s writing every second, 35 writing every 60 s sorted by device |
+| A month of 1,000 sensors                        | 18.9 MB in the time series, 213 MB in a plain collection               |
+| Duplicates from overlapping gateways            | 80 extra per 100 readings without dedupe, 0 to 35 with it              |
 
 ## How it fits together
 
@@ -53,22 +53,22 @@ scripts/       demo seed and gateway simulator
 
 ## Run it
 
-Needs Node 24 or newer and Docker.
+Needs Bun 1.5 or newer (`curl -fsSL https://bun.sh/install | bash`) and Docker. The benchmarks also need Node 24+ (see below).
 
 ```bash
-npm install
+bun install
 cp .env.example .env            # ADMIN_TOKEN is used to create tenants
-npm run infra:up                # MongoDB on :27018, Mosquitto on :1884
-npm run start:dev               # API on :3000, OpenAPI UI on /docs
-npm run demo:seed               # in another shell: one tenant, 40 sensors -> .demo.json
-npm run demo:sim -- 50          # simulated gateways, 50 telegrams/s (Ctrl-C to stop)
+bun run infra:up                # MongoDB on :27018, Mosquitto on :1884
+bun run start:dev               # API on :3000, OpenAPI UI on /docs
+bun run demo:seed               # in another shell: one tenant, 40 sensors -> .demo.json
+bun run demo:sim 50             # simulated gateways, 50 telegrams/s (Ctrl-C to stop)
 ```
 
 Then:
 
 ```bash
-KEY=$(node -p 'require("./.demo.json").apiKey')
-DEV=$(node -p 'require("./.demo.json").devices[0].eurid')   # an air-quality sensor
+KEY=$(bun -p 'require("./.demo.json").apiKey')
+DEV=$(bun -p 'require("./.demo.json").devices[0].eurid')   # an air-quality sensor
 curl -H "x-api-key: $KEY" localhost:3000/devices
 curl -H "x-api-key: $KEY" "localhost:3000/devices/$DEV/readings?limit=5"
 curl -H "x-api-key: $KEY" "localhost:3000/devices/$DEV/readings/series?field=co2Ppm&bucket=1m"
@@ -77,30 +77,36 @@ curl -H "x-admin-token: change-me" localhost:3000/ingest/stats
 
 Or open http://localhost:3000/docs, click Authorize and paste the key.
 
-| Command | |
-|---|---|
-| `npm test` | unit tests: profile decoders, telegram parser, config parsing |
-| `npm run test:e2e` | the HTTP API against the Docker MongoDB (database `sensorgrid_test`): tenant isolation, validation, health |
-| `npm run lint` | oxlint, type-aware |
+| Command            |                                                                                                                                                   |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bun test`         | unit tests: profile decoders, telegram parser, config parsing                                                                                     |
+| `bun run test:e2e` | the HTTP API against the Docker MongoDB (database `sensorgrid_test`): tenant isolation, validation, error shapes against the OpenAPI docs, health |
+| `bun lint`         | type-aware lint; rules in `bunfig.toml`                                                                                                           |
+| `bun check`        | type check                                                                                                                                        |
+| `bun fmt`          | format (`bun fmt --check` in CI)                                                                                                                  |
+| `bun audit --prod` | known vulnerabilities in runtime dependencies                                                                                                     |
+| `bun run verify`   | lint, type check, format check, unit tests and build in one go                                                                                    |
+
+`bench/` is left out of lint and formatting: it's the code behind the published numbers and stays as it was measured. The app under test in the benchmarks runs on **Node** (`node dist/main.js`, built by `bun run build` as a Node-compatible bundle), so the results stay comparable with the published ones. The numbers were measured with the Nest CLI build; they have not been re-run on the Bun-built bundle. The benchmarks read CPU from `/proc` and the Docker cgroup, so they run on Linux only.
 
 ## Configuration
 
 Read once at startup and validated: a bad value stops the app with a message instead of being misread. See `src/config/`.
 
-| Variable | Default | |
-|---|---|---|
-| `PORT` | `3000` | |
-| `MONGODB_URI` | required | |
-| `ADMIN_TOKEN` | required | for `POST /tenants` and `/ingest/*` |
-| `MQTT_URL` | unset | unset: API only, no ingest |
-| `MQTT_CLIENT_ID` | unset | set: a persistent session, so the broker queues while the ingest is down |
-| `MQTT_SHARE_GROUP` | unset | set: instances in the group share the telegrams |
-| `INGEST_ACK` | `receipt` | `after-write` holds each MQTT ack until the reading is stored |
-| `INGEST_BATCH`, `INGEST_FLUSH_MS` | `500`, `1000` | write when the batch is full or this old |
-| `INGEST_SORT` | `1` | sort each batch by device before the insert |
-| `INGEST_LAST_SEEN` | `1` | keep each device's latest values on its document |
-| `INGEST_DEDUPE`, `INGEST_DEDUPE_MS` | `none` | `memory` (per instance, 2 s window) or `key` (unique key in MongoDB, 1 s slot) |
-| `INGEST_MODE`, `COMPACT_MS` | `direct`, `0` | `landing`: write to a plain collection and compact into the time series |
+| Variable                            | Default       |                                                                                |
+| ----------------------------------- | ------------- | ------------------------------------------------------------------------------ |
+| `PORT`                              | `3000`        |                                                                                |
+| `MONGODB_URI`                       | required      |                                                                                |
+| `ADMIN_TOKEN`                       | required      | for `POST /tenants` and `/ingest/*`                                            |
+| `MQTT_URL`                          | unset         | unset: API only, no ingest                                                     |
+| `MQTT_CLIENT_ID`                    | unset         | set: a persistent session, so the broker queues while the ingest is down       |
+| `MQTT_SHARE_GROUP`                  | unset         | set: instances in the group share the telegrams                                |
+| `INGEST_ACK`                        | `receipt`     | `after-write` holds each MQTT ack until the reading is stored                  |
+| `INGEST_BATCH`, `INGEST_FLUSH_MS`   | `500`, `1000` | write when the batch is full or this old                                       |
+| `INGEST_SORT`                       | `1`           | sort each batch by device before the insert                                    |
+| `INGEST_LAST_SEEN`                  | `1`           | keep each device's latest values on its document                               |
+| `INGEST_DEDUPE`, `INGEST_DEDUPE_MS` | `none`        | `memory` (per instance, 2 s window) or `key` (unique key in MongoDB, 1 s slot) |
+| `INGEST_MODE`, `COMPACT_MS`         | `direct`, `0` | `landing`: write to a plain collection and compact into the time series        |
 
 The non-default values exist so the benchmarks can compare them; `bench/README.md` has what each one costs.
 
@@ -114,32 +120,32 @@ The non-default values exist so the benchmarks can compare them; `bench/README.m
 
 ## Where each NestJS idea lives
 
-| Idea | Where |
-|---|---|
-| One module per feature; export only what others inject | `src/*/*.module.ts`, root in `src/app.module.ts` |
-| Controllers do HTTP only and return response DTOs, never database documents | `src/devices/devices.controller.ts`, `DeviceDto.from` in `src/devices/dto.ts` |
-| Services hold the rules, with constructor injection | `src/devices/devices.service.ts`, `src/readings/readings.service.ts` |
-| Validation: DTOs with class-validator, a global `ValidationPipe` registered as `APP_PIPE` (so tests get it too) | `src/*/dto.ts`, `src/app.module.ts` |
-| Typed config with `registerAs`, validated at startup | `src/config/` |
-| Guards and a custom parameter decorator | `src/common/api-key.guard.ts`, `src/common/admin.guard.ts` |
-| Lifecycle hooks: connect on start, flush on shutdown, `enableShutdownHooks()` | `src/ingest/mqtt-listener.ts`, `src/ingest/telegram-processor.ts`, `src/main.ts` |
-| OpenAPI from decorators, typed responses | `@ApiProperty`, `@ApiOkResponse`, `SwaggerModule` in `src/main.ts` |
-| Liveness and readiness | `src/health/health.controller.ts` |
-| Testing the whole app against a real database | `test/tenancy.e2e-spec.ts`, env in `vitest.config.e2e.ts` |
+| Idea                                                                                                            | Where                                                                                                                               |
+| --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| One module per feature; export only what others inject                                                          | `src/*/*.module.ts`, root in `src/app.module.ts`                                                                                    |
+| Controllers do HTTP only and return response DTOs, never database documents                                     | `src/devices/devices.controller.ts`, `DeviceDto.from` in `src/devices/dto.ts`                                                       |
+| Services hold the rules, with constructor injection                                                             | `src/devices/devices.service.ts`, `src/readings/readings.service.ts`                                                                |
+| Validation: DTOs with class-validator, a global `ValidationPipe` registered as `APP_PIPE` (so tests get it too) | `src/*/dto.ts`, `src/app.module.ts`                                                                                                 |
+| Typed config with `registerAs`, validated at startup                                                            | `src/config/`                                                                                                                       |
+| Guards and a custom parameter decorator                                                                         | `src/common/api-key.guard.ts`, `src/common/admin.guard.ts`                                                                          |
+| Lifecycle hooks: connect on start, flush on shutdown, `enableShutdownHooks()`                                   | `src/ingest/mqtt-listener.ts`, `src/ingest/telegram-processor.ts`, `src/main.ts`                                                    |
+| OpenAPI from decorators, typed responses, every error documented with one shared schema                         | `@ApiProperty`, `@ApiOkResponse`, `@ApiNotFoundResponse` etc., `src/common/error-response.dto.ts`, `SwaggerModule` in `src/main.ts` |
+| Liveness and readiness                                                                                          | `src/health/health.controller.ts`                                                                                                   |
+| Testing the whole app against a real database                                                                   | `test/tenancy.e2e-spec.ts`, env in `test/e2e-env.ts`                                                                                |
 
 ## Where each MongoDB idea lives
 
-| Idea | Where |
-|---|---|
-| Schema classes with `@Schema`/`@Prop` (Mongoose) | `src/*/*.schema.ts` |
-| Unique index, with the duplicate-key error mapped to 409 instead of checking first | `device.schema.ts`, `DevicesService.commission` |
-| Every query scoped to the tenant, so another tenant's device is simply not found | `DevicesService`, `ReadingsService` |
-| **Time-series collection** (`timeField`, `metaField`, `granularity`, TTL) | `src/readings/reading.schema.ts` |
-| Compound indexes that match the queries | bottom of `reading.schema.ts` and `device.schema.ts` |
-| Aggregation: `$match` → `$group` by `$dateTrunc` → `$sort`, with the field name whitelisted | `ReadingsService.series` |
-| Batched writes: unordered `insertMany`, `bulkWrite` | `ReadingsWriter.insertBatch`, `DevicesService.recordLastSeen` |
-| A unique key beside a time series, which can't have one | `ReadingsWriter.claimKeys` |
-| `.lean()` and projections on read paths | `devices.service.ts`, `readings.service.ts` |
+| Idea                                                                                        | Where                                                         |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Schema classes with `@Schema`/`@Prop` (Mongoose)                                            | `src/*/*.schema.ts`                                           |
+| Unique index, with the duplicate-key error mapped to 409 instead of checking first          | `device.schema.ts`, `DevicesService.commission`               |
+| Every query scoped to the tenant, so another tenant's device is simply not found            | `DevicesService`, `ReadingsService`                           |
+| **Time-series collection** (`timeField`, `metaField`, `granularity`, TTL)                   | `src/readings/reading.schema.ts`                              |
+| Compound indexes that match the queries                                                     | bottom of `reading.schema.ts` and `device.schema.ts`          |
+| Aggregation: `$match` → `$group` by `$dateTrunc` → `$sort`, with the field name whitelisted | `ReadingsService.series`                                      |
+| Batched writes: unordered `insertMany`, `bulkWrite`                                         | `ReadingsWriter.insertBatch`, `DevicesService.recordLastSeen` |
+| A unique key beside a time series, which can't have one                                     | `ReadingsWriter.claimKeys`                                    |
+| `.lean()` and projections on read paths                                                     | `devices.service.ts`, `readings.service.ts`                   |
 
 Look inside with `docker compose exec mongo mongosh sensorgrid`, then for example `db.readings.find().limit(3)` and `db.readings.getIndexes()`. To see whether the index is used: `db.readings.find({"meta.deviceId": "<eurid>"}).sort({ts:-1}).explain("executionStats")`.
 
@@ -153,7 +159,7 @@ Look inside with `docker compose exec mongo mongosh sensorgrid`, then for exampl
 6. **Webhooks.** Let a tenant register a URL and a threshold (for example `co2Ppm > 1000`) and POST when it's crossed. Sign the body with HMAC and retry with backoff.
 7. **A log partitioned by device.** Put Redpanda between MQTT and the processor, keyed by EURID, and commit offsets only after the insert. In-memory dedupe then stays exact with several instances (bench section 6 shows why it doesn't with an MQTT shared subscription).
 8. **Sharding.** If `readings` were sharded, what would the shard key be, and why not `ts` alone?
-9. **Load.** Run `npm run demo:sim -- 2000` and watch `/ingest/stats`. What breaks first: the broker, Node's event loop, or MongoDB? Measure before changing anything.
+9. **Load.** Run `bun run demo:sim 2000` and watch `/ingest/stats`. What breaks first: the broker, Node's event loop, or MongoDB? Measure before changing anything.
 
 ## Not done on purpose
 

@@ -1,3 +1,4 @@
+import { describe, expect, it } from 'bun:test';
 import { parseTelegram } from './telegram.js';
 
 describe('parseTelegram', () => {

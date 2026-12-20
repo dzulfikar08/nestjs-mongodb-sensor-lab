@@ -4,7 +4,7 @@
 
 This app's version of NestJS is likely newer than what you know. https://docs.nestjs.com/llms.txt indexes its documentation, with a markdown page per chapter.
 
-The official NestJS agent skills are installed with `npx @nestjs/skills add --agent all`, which also updates them: the mistakes agents make in Nest apps, with recipes checked on the released packages. An agent loads a skill when a task matches it.
+The official NestJS agent skills are installed with `bunx @nestjs/skills add --agent all`, which also updates them: the mistakes agents make in Nest apps, with recipes checked on the released packages. An agent loads a skill when a task matches it.
 
 Nest has first-party packages for these, so check them before adding another library or writing your own:
 
@@ -27,14 +27,16 @@ A route handler can return a web `Response`, a `ReadableStream` or an async gene
 
 Nest's packages are ESM only, and this project is ESM too: relative imports end in `.js`, `__dirname` doesn't exist (use `import.meta.dirname`), and tests run on Vitest, so mocks are `vi.fn()`, not `jest.fn()`.
 
-In this project, `src/main.ts` creates the app and listens on `PORT` (3000 by default) and `src/app.module.ts` is the root module that imports the others. Unit tests sit beside the code as `*.spec.ts` and the e2e test is in `test/`; Vitest runs them (`npm test`, `npm run test:e2e`).
+In this project, `src/main.ts` creates the app and listens on `PORT` (3000 by default) and `src/app.module.ts` is the root module that imports the others. Unit tests sit beside the code as `*.spec.ts` and the e2e test is in `test/`; `bun test` runs them (`bun test`, `bun run test:e2e`); import `describe`, `it`, `expect`, `mock` from `bun:test`.
 
 When a task says how to test, follow it. When it says nothing, cover the behaviour you change with focused tests rather than adding broad e2e suites.
 
 ## This project
 
-A learning lab; see README.md. Infra: `npm run infra:up` (Mongo :27018, Mosquitto :1884). Unit tests: `npm test`. E2E: `npm run test:e2e` (needs the Docker Mongo; its env is in `vitest.config.e2e.ts`). Telemetry (NestJS Observe) was removed on purpose.
+A learning lab; see README.md. Infra: `bun run infra:up` (Mongo :27018, Mosquitto :1884). Unit tests: `bun test`. E2E: `bun run test:e2e` (needs the Docker Mongo; its env is in `test/e2e-env.ts`). Before calling a change done: `bun run verify`. Telemetry (NestJS Observe) was removed on purpose.
 
+- Bun only (1.5+): `bun install`, `bun add`, `bun test`, `bun lint`, `bun check`, `bun fmt`, `bun audit`. Never npm, Vitest, Prettier or oxlint. Don't add package.json scripts named `check`, `lint` or `fmt`: the built-in would run the script instead. `bench/` is excluded from lint and fmt on purpose.
+- API docs: the app runs on Bun, not the Nest CLI, so the Swagger CLI plugin does not run. Put `@ApiProperty` on every DTO field and declare every error a route can return with `type: ErrorResponseDto` (`src/common/error-response.dto.ts`). Throw exceptions with a message: `new UnauthorizedException()` with none sends a body without `error`, which breaks the documented shape (the e2e test catches it).
 - Settings go through `src/config/` (`registerAs`, validated at startup), never `process.env` in feature code.
 - Controllers return response DTOs, not Mongoose documents.
-- Benchmarks in `bench/` start `dist/main.js` with env variables: run `npm run build` first, and keep the variable names in `src/config/ingest.config.ts` stable.
+- Benchmarks in `bench/` start `dist/main.js` with env variables: run `bun run build` first (a Node-compatible bundle: the app under test runs on Node so the published numbers stay comparable), and keep the variable names in `src/config/ingest.config.ts` stable.

@@ -19,29 +19,50 @@ const kinds: Record<string, string> = {
   'D5-00-01': 'Window contact',
 };
 
-async function call(path: string, body: unknown, headers: Record<string, string>) {
+async function call<T>(
+  path: string,
+  body: unknown,
+  headers: Record<string, string>,
+): Promise<T> {
   const res = await fetch(base + path, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(`${path}: ${res.status} ${await res.text()}`);
-  return res.json();
+  return (await res.json()) as T;
 }
 
-const tenant = await call('/tenants', { name: 'Demo Offices' }, { 'x-admin-token': env.ADMIN_TOKEN });
+const tenant = await call<{ id: string; apiKey: string }>(
+  '/tenants',
+  { name: 'Demo Offices' },
+  { 'x-admin-token': env.ADMIN_TOKEN },
+);
 const devices: { eurid: string; eep: string }[] = [];
 const prefix = Math.floor(Math.random() * 0xffff);
 for (let i = 0; i < count; i++) {
   const eep = profiles[i % profiles.length];
-  const eurid = (((prefix << 16) | i) >>> 0).toString(16).toUpperCase().padStart(8, '0');
-  await call(
+  const eurid = (((prefix << 16) | i) >>> 0)
+    .toString(16)
+    .toUpperCase()
+    .padStart(8, '0');
+  await call<unknown>(
     '/devices',
-    { eurid, eep, name: `${kinds[eep]} ${Math.floor(i / profiles.length) + 1}`, location: `Floor ${(i % 3) + 1}` },
+    {
+      eurid,
+      eep,
+      name: `${kinds[eep]} ${Math.floor(i / profiles.length) + 1}`,
+      location: `Floor ${(i % 3) + 1}`,
+    },
     { 'x-api-key': tenant.apiKey },
   );
   devices.push({ eurid, eep });
 }
-writeFileSync('.demo.json', JSON.stringify({ apiKey: tenant.apiKey, devices }, null, 2));
-console.log(`tenant ${tenant.id}, ${devices.length} devices; API key saved in .demo.json`);
+writeFileSync(
+  '.demo.json',
+  JSON.stringify({ apiKey: tenant.apiKey, devices }, null, 2),
+);
+console.log(
+  `tenant ${tenant.id}, ${devices.length} devices; API key saved in .demo.json`,
+);
 console.log(`try: curl -H "x-api-key: ${tenant.apiKey}" ${base}/devices`);

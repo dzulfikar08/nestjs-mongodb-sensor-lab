@@ -1,0 +1,5 @@
+# Vendored agent skills: keep them as published.
+.agents/
+.claude/skills/
+# Code and results behind the published benchmark numbers: kept as measured.
+bench/

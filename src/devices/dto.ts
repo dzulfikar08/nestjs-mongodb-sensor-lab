@@ -16,7 +16,7 @@ export class CommissionDeviceDto {
     example: '0501A2B3',
     description: '32-bit radio ID, 8 hex digits',
   })
-  @Transform(({ value }) =>
+  @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.toUpperCase() : value,
   )
   @Matches(/^[0-9A-F]{8}$/, { message: 'eurid must be 8 hex digits' })
