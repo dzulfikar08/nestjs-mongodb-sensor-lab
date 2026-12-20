@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { flag, int, oneOf, required } from './env.js';
+import { ingestConfig } from './ingest.config.js';
 
 describe('env parsers', () => {
   it('treats empty strings as unset', () => {
@@ -21,5 +22,51 @@ describe('env parsers', () => {
     expect(oneOf({ X: 'landing' }, 'X', ['direct', 'landing'], 'direct')).toBe(
       'landing',
     );
+  });
+});
+
+describe('ingest config', () => {
+  // Reads process.env, so each call sets it up and puts it back.
+  const load = (env: Record<string, string>) => {
+    const saved = { ...process.env };
+    for (const k of Object.keys(process.env))
+      if (k.startsWith('INGEST_') || k.startsWith('AMQP_'))
+        delete process.env[k];
+    Object.assign(process.env, env);
+    try {
+      return ingestConfig();
+    } finally {
+      process.env = saved;
+    }
+  };
+
+  it('defaults to MQTT, the path the benchmarks measured', () => {
+    const c = load({});
+    expect(c.source).toBe('mqtt');
+    expect(c.amqpUrl).toBeUndefined();
+  });
+
+  it('requires AMQP_URL with INGEST_SOURCE=amqp', () => {
+    expect(() => load({ INGEST_SOURCE: 'amqp' })).toThrow(
+      'AMQP_URL must be set',
+    );
+    expect(() => load({ INGEST_SOURCE: 'kafka' })).toThrow();
+  });
+
+  it('prefetches two batches by default', () => {
+    const c = load({
+      INGEST_SOURCE: 'amqp',
+      AMQP_URL: 'amqp://u:p@h:5672',
+      INGEST_BATCH: '200',
+    });
+    expect(c.amqpQueue).toBe('sensorgrid.telegrams');
+    expect(c.amqpPrefetch).toBe(400);
+    expect(
+      load({
+        INGEST_SOURCE: 'amqp',
+        AMQP_URL: 'x',
+        AMQP_PREFETCH: '50',
+      }).amqpPrefetch,
+    ).toBe(50);
   });
 });

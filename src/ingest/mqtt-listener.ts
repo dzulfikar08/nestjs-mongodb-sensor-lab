@@ -26,6 +26,9 @@ export class MqttListener
 
   onApplicationBootstrap() {
     const { mqttUrl: url, mqttClientId, mqttShareGroup: group } = this.config;
+    // INGEST_SOURCE=amqp: AmqpConsumer reads RabbitMQ instead, and MQTT_URL only tells
+    // the simulator where gateways publish.
+    if (this.config.source !== 'mqtt') return;
     if (!url) {
       this.log.warn('MQTT_URL not set: ingest is off');
       return;
@@ -68,6 +71,8 @@ export class MqttListener
   //   (Mosquitto's max_inflight_messages), and a batch can never be bigger than that.
   // - A crash after the insert but before the acks resends telegrams that are already
   //   stored: duplicates.
+  // AMQP has ack-after-write built in (ack each delivery by tag when it's stored), which
+  // is one reason for the RabbitMQ path in amqp-consumer.ts.
   private deferAcks(client: MqttClient, written: Map<number, Promise<void>>) {
     const raw = client as unknown as {
       _sendPacket: (

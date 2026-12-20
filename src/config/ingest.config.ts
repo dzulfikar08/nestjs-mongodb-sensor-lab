@@ -1,5 +1,5 @@
 import { registerAs } from '@nestjs/config';
-import { flag, int, oneOf, optional } from './env.js';
+import { flag, int, oneOf, optional, required } from './env.js';
 
 // Every ingest setting, in one place. The defaults are what the app should run with;
 // the other values exist so the benchmarks in bench/ can compare them.
@@ -10,7 +10,20 @@ export const ingestConfig = registerAs('ingest', () => {
     ['none', 'memory', 'key'],
     'none',
   );
+  // mqtt: subscribe to the broker at MQTT_URL (the default, what bench/ measured).
+  // amqp: consume a durable RabbitMQ queue that gateways fill through its MQTT plugin.
+  const source = oneOf(process.env, 'INGEST_SOURCE', ['mqtt', 'amqp'], 'mqtt');
+  const batchSize = int(process.env, 'INGEST_BATCH', 500, 1);
   return {
+    source,
+    // Required with amqp, so a missing URL stops the app instead of ingesting nothing.
+    amqpUrl: source === 'amqp' ? required(process.env, 'AMQP_URL') : undefined,
+    amqpQueue: optional(process.env, 'AMQP_QUEUE') ?? 'sensorgrid.telegrams',
+    // Unacknowledged messages RabbitMQ lets this consumer hold. Each one is acked only
+    // once its batch is stored, so a prefetch below the batch size means a batch never
+    // fills: every flush waits INGEST_FLUSH_MS and throughput is capped at prefetch per
+    // flush window. Two batches' worth lets the next batch fill while one is written.
+    amqpPrefetch: int(process.env, 'AMQP_PREFETCH', 2 * batchSize, 1),
     // No broker URL: the HTTP API runs without ingest (the e2e tests do this).
     mqttUrl: optional(process.env, 'MQTT_URL'),
     // Set: a persistent session under this client id; the broker queues while we're down.
@@ -25,7 +38,7 @@ export const ingestConfig = registerAs('ingest', () => {
       ['receipt', 'after-write'],
       'receipt',
     ),
-    batchSize: int(process.env, 'INGEST_BATCH', 500, 1),
+    batchSize,
     flushMs: int(process.env, 'INGEST_FLUSH_MS', 1000, 1),
     // Sort each batch by device before the insert (fewer time-series bucket writes).
     sortBatches: flag(process.env, 'INGEST_SORT', true),

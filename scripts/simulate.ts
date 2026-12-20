@@ -1,5 +1,7 @@
 // Pretends to be gateways: publishes radio-sensor telegrams for the devices in
-// .demo.json. Usage: node scripts/simulate.ts [telegramsPerSecond=20] [seconds=0 (forever)]
+// .demo.json. Usage: bun scripts/simulate.ts [telegramsPerSecond=20] [seconds=0 (forever)]
+// Publishes to MQTT_URL from .env; SIM_MQTT_URL overrides it, e.g. RabbitMQ's MQTT plugin:
+// SIM_MQTT_URL=mqtt://sensorgrid:sensorgrid@127.0.0.1:1886 bun run demo:sim 50
 // Also sends a few unknown-device, teach-in and garbage telegrams, like a real radio does.
 import { readFileSync } from 'node:fs';
 import { connect } from 'mqtt';
@@ -58,12 +60,17 @@ function encode(eep: string): { rorg: string; data: string } {
   }
 }
 
-const client = connect(env.MQTT_URL);
+const url = process.env.SIM_MQTT_URL || env.MQTT_URL;
+const client = connect(url);
+client.on('error', (err) => console.error(err.message));
 client.on('connect', () => {
   console.log(
-    `publishing ${rate}/s for ${demo.devices.length} devices${seconds ? ` for ${seconds}s` : ''}`,
+    `publishing to ${url.replace(/\/\/[^@/]*@/, '//***@')} at ${rate}/s for ${demo.devices.length} devices${seconds ? ` for ${seconds}s` : ''}`,
   );
   let sent = 0;
+  let readings = 0; // telegrams that should end up as a stored reading
+  // What INGEST_DEDUPE=key keeps: one reading per device, 1 s slot and payload.
+  const keys = new Set<string>();
   const started = Date.now();
   const tick = setInterval(() => {
     for (let i = 0; i < rate / 10; i++) {
@@ -78,11 +85,17 @@ client.on('connect', () => {
         msg = { senderId: 42 }; // garbage
       else {
         const d = demo.devices[Math.floor(Math.random() * demo.devices.length)];
+        const telegram = encode(d.eep);
+        const now = new Date();
+        readings++;
+        keys.add(
+          `${d.eurid}|${Math.floor(now.getTime() / 1000)}|${telegram.data}`,
+        );
         msg = {
           senderId: d.eurid,
-          ...encode(d.eep),
+          ...telegram,
           rssi: -50 - Math.round(Math.random() * 40),
-          receivedAt: new Date().toISOString(),
+          receivedAt: now.toISOString(),
         };
       }
       client.publish(`gateways/${gateway}/telegrams`, JSON.stringify(msg), {
@@ -92,7 +105,9 @@ client.on('connect', () => {
     }
     if (seconds && Date.now() - started >= seconds * 1000) {
       clearInterval(tick);
-      console.log(`sent ${sent}`);
+      console.log(
+        `sent ${sent}, ${readings} of them readings, ${keys.size} distinct by device, second and payload (what INGEST_DEDUPE=key keeps)`,
+      );
       client.end();
     }
   }, 100);
