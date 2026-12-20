@@ -1,0 +1,65 @@
+# The REST API: HTTP only. INGEST_SOURCE is left at mqtt with no MQTT_URL, which is
+# "API only" (the same as the e2e tests), so these pods never consume telegrams.
+apiVersion: v1
+kind: Service
+metadata:
+  name: sensorgrid-api
+spec:
+  selector: { app: sensorgrid-api }
+  ports:
+    - { name: http, port: 3000, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sensorgrid-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: sensorgrid-api }
+  template:
+    metadata:
+      labels: { app: sensorgrid-api }
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: api
+          image: sensorgrid
+          imagePullPolicy: Never # imported into k3s, not in a registry
+          ports:
+            - { name: http, containerPort: 3000 }
+          env:
+            - name: ADMIN_TOKEN
+              valueFrom:
+                { secretKeyRef: { name: sensorgrid-env, key: ADMIN_TOKEN } }
+            - name: MONGODB_URI
+              valueFrom:
+                { secretKeyRef: { name: sensorgrid-env, key: MONGODB_URI } }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          # Startup builds the indexes (waitForModelInit) and needs MongoDB: give it a
+          # minute before liveness counts.
+          startupProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 5
+          lifecycle:
+            # Keep serving while the Service drops this pod from its endpoints.
+            preStop: { sleep: { seconds: 3 } }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp } # the root filesystem is read-only
+      volumes:
+        - { name: tmp, emptyDir: {} }

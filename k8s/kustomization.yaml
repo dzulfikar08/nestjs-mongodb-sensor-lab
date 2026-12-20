@@ -1,0 +1,31 @@
+# sensorgrid on Kubernetes (built for Kiri's k3s; see "Kubernetes" in README.md).
+#   kubectl --context kiri apply -k k8s/
+# Dev only: no TLS, one MongoDB and one RabbitMQ node, and the dev secrets below.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sensorgrid
+labels:
+  - pairs: { app.kubernetes.io/part-of: sensorgrid }
+resources:
+  - namespace.yaml
+  - mongo.yaml
+  - rabbitmq.yaml
+  - api.yaml
+  - ingest.yaml
+  - ingest-hpa.yaml
+  - ../infra/rabbitmq # rabbitmq-config, rabbitmq-definitions
+secretGenerator:
+  # DEV VALUES, same as .env.example and infra/rabbitmq/definitions.json. For anything
+  # real, don't keep secrets here: create the Secret yourself (kubectl create secret
+  # generic sensorgrid-env --from-literal=ADMIN_TOKEN=...) or use Sealed Secrets or
+  # External Secrets, and change the RabbitMQ user's password hash in definitions.json.
+  - name: sensorgrid-env
+    literals:
+      - ADMIN_TOKEN=change-me
+      - MONGODB_URI=mongodb://mongo-0.mongo:27017/sensorgrid
+      - AMQP_URL=amqp://sensorgrid:sensorgrid@rabbitmq:5672
+images:
+  # Built locally and imported into k3s (see README); never pulled.
+  - name: sensorgrid
+    newName: sensorgrid
+    newTag: dev

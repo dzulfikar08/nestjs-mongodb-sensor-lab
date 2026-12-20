@@ -1,0 +1,20 @@
+# Adds ingest pods when they are busy (k3s ships metrics-server). One Node process tops
+# out at one core, so CPU is a fair signal; queue depth would be better (KEDA's RabbitMQ
+# scaler), at the cost of one more operator. To pin the count by hand, change
+# minReplicas: `kubectl scale` would be undone by the HPA.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: sensorgrid-ingest
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: sensorgrid-ingest
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 70 }

@@ -1,0 +1,18 @@
+# Only package.json, bun.lock, bunfig.toml, tsconfig*.json and src/ are needed.
+node_modules
+dist
+coverage
+.env
+.env.*
+!.env.example
+.demo.json
+.git
+.github
+.agents
+.claude
+bench
+k8s
+infra
+scripts
+test
+*.md
