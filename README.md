@@ -87,6 +87,8 @@ Or open http://localhost:3000/docs, click Authorize and paste the key.
 | `bun audit --prod` | known vulnerabilities in runtime dependencies                                                                                                     |
 | `bun run verify`   | lint, type check, format check, unit tests and build in one go                                                                                    |
 
+GitHub Actions runs the same on every push and PR (`.github/workflows/ci.yml`): lint, type check, format check, unit tests, build, the e2e tests against a MongoDB service container, `bun audit` on runtime dependencies, and a gitleaks secret scan over the whole history.
+
 `bench/` is left out of lint and formatting: it's the code behind the published numbers and stays as it was measured. The app under test in the benchmarks runs on **Node** (`node dist/main.js`, built by `bun run build` as a Node-compatible bundle), so the results stay comparable with the published ones. The numbers were measured with the Nest CLI build; they have not been re-run on the Bun-built bundle. The benchmarks read CPU from `/proc` and the Docker cgroup, so they run on Linux only.
 
 ## Configuration
