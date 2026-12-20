@@ -44,11 +44,13 @@ src/
   tenants/     tenants and their API keys (stored hashed)
   devices/     commissioning, device list, "last seen" state
   readings/    time-series schema, ReadingsService (API reads), ReadingsWriter (ingest writes)
-  ingest/      MQTT listener, telegram parser, batching processor, ingest stats
+  ingest/      MQTT listener, AMQP consumer, telegram parser, batching processor, ingest stats
   profiles/    decoders for four equipment profiles, with tests
   health/      /health (liveness) and /ready (MongoDB reachable)
 bench/         the benchmarks, their results and notes
 scripts/       demo seed and gateway simulator
+infra/         Mosquitto and RabbitMQ config
+k8s/           Kubernetes manifests (kustomize)
 ```
 
 ## Run it
@@ -77,17 +79,18 @@ curl -H "x-admin-token: change-me" localhost:3000/ingest/stats
 
 Or open http://localhost:3000/docs, click Authorize and paste the key.
 
-| Command            |                                                                                                                                                   |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bun test`         | unit tests: profile decoders, telegram parser, config parsing                                                                                     |
-| `bun run test:e2e` | the HTTP API against the Docker MongoDB (database `sensorgrid_test`): tenant isolation, validation, error shapes against the OpenAPI docs, health |
-| `bun lint`         | type-aware lint; rules in `bunfig.toml`                                                                                                           |
-| `bun check`        | type check                                                                                                                                        |
-| `bun fmt`          | format (`bun fmt --check` in CI)                                                                                                                  |
-| `bun audit --prod` | known vulnerabilities in runtime dependencies                                                                                                     |
-| `bun run verify`   | lint, type check, format check, unit tests and build in one go                                                                                    |
+| Command             |                                                                                                                                                   |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bun test`          | unit tests: profile decoders, telegram parser, config parsing                                                                                     |
+| `bun run test:e2e`  | the HTTP API against the Docker MongoDB (database `sensorgrid_test`): tenant isolation, validation, error shapes against the OpenAPI docs, health |
+| `bun lint`          | type-aware lint; rules in `bunfig.toml`                                                                                                           |
+| `bun check`         | type check                                                                                                                                        |
+| `bun fmt`           | format (`bun fmt --check` in CI)                                                                                                                  |
+| `bun audit --prod`  | known vulnerabilities in runtime dependencies                                                                                                     |
+| `bun run verify`    | lint, type check, format check, unit tests and build in one go                                                                                    |
+| `bun run k8s:image` | build the Docker image and import it into Kiri's k3s (see "Kubernetes")                                                                           |
 
-GitHub Actions runs the same on every push and PR (`.github/workflows/ci.yml`): lint, type check, format check, unit tests, build, the e2e tests against a MongoDB service container, `bun audit` on runtime dependencies, and a gitleaks secret scan over the whole history.
+GitHub Actions runs the same on every push and PR (`.github/workflows/ci.yml`): lint, type check, format check, unit tests, build, the e2e tests against a MongoDB service container, `bun audit` on runtime dependencies, and a gitleaks secret scan over the whole history. A third job builds the Docker image, checks that it starts against MongoDB, and validates the rendered `k8s/` manifests with kubeconform.
 
 `bench/` is left out of lint and formatting: it's the code behind the published numbers and stays as it was measured. The app under test in the benchmarks runs on **Node** (`node dist/main.js`, built by `bun run build` as a Node-compatible bundle), so the results stay comparable with the published ones. The numbers were measured with the Nest CLI build; they have not been re-run on the Bun-built bundle. The benchmarks read CPU from `/proc` and the Docker cgroup, so they run on Linux only.
 
@@ -95,22 +98,108 @@ GitHub Actions runs the same on every push and PR (`.github/workflows/ci.yml`): 
 
 Read once at startup and validated: a bad value stops the app with a message instead of being misread. See `src/config/`.
 
-| Variable                            | Default       |                                                                                |
-| ----------------------------------- | ------------- | ------------------------------------------------------------------------------ |
-| `PORT`                              | `3000`        |                                                                                |
-| `MONGODB_URI`                       | required      |                                                                                |
-| `ADMIN_TOKEN`                       | required      | for `POST /tenants` and `/ingest/*`                                            |
-| `MQTT_URL`                          | unset         | unset: API only, no ingest                                                     |
-| `MQTT_CLIENT_ID`                    | unset         | set: a persistent session, so the broker queues while the ingest is down       |
-| `MQTT_SHARE_GROUP`                  | unset         | set: instances in the group share the telegrams                                |
-| `INGEST_ACK`                        | `receipt`     | `after-write` holds each MQTT ack until the reading is stored                  |
-| `INGEST_BATCH`, `INGEST_FLUSH_MS`   | `500`, `1000` | write when the batch is full or this old                                       |
-| `INGEST_SORT`                       | `1`           | sort each batch by device before the insert                                    |
-| `INGEST_LAST_SEEN`                  | `1`           | keep each device's latest values on its document                               |
-| `INGEST_DEDUPE`, `INGEST_DEDUPE_MS` | `none`        | `memory` (per instance, 2 s window) or `key` (unique key in MongoDB, 1 s slot) |
-| `INGEST_MODE`, `COMPACT_MS`         | `direct`, `0` | `landing`: write to a plain collection and compact into the time series        |
+| Variable                            | Default                                    |                                                                                |
+| ----------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------ |
+| `PORT`                              | `3000`                                     |                                                                                |
+| `MONGODB_URI`                       | required                                   |                                                                                |
+| `ADMIN_TOKEN`                       | required                                   | for `POST /tenants` and `/ingest/*`                                            |
+| `MQTT_URL`                          | unset                                      | unset: API only, no ingest                                                     |
+| `MQTT_CLIENT_ID`                    | unset                                      | set: a persistent session, so the broker queues while the ingest is down       |
+| `MQTT_SHARE_GROUP`                  | unset                                      | set: instances in the group share the telegrams                                |
+| `INGEST_ACK`                        | `receipt`                                  | `after-write` holds each MQTT ack until the reading is stored                  |
+| `INGEST_BATCH`, `INGEST_FLUSH_MS`   | `500`, `1000`                              | write when the batch is full or this old                                       |
+| `INGEST_SORT`                       | `1`                                        | sort each batch by device before the insert                                    |
+| `INGEST_LAST_SEEN`                  | `1`                                        | keep each device's latest values on its document                               |
+| `INGEST_DEDUPE`, `INGEST_DEDUPE_MS` | `none`                                     | `memory` (per instance, 2 s window) or `key` (unique key in MongoDB, 1 s slot) |
+| `INGEST_MODE`, `COMPACT_MS`         | `direct`, `0`                              | `landing`: write to a plain collection and compact into the time series        |
+| `INGEST_SOURCE`                     | `mqtt`                                     | `amqp`: consume a RabbitMQ queue instead (see "RabbitMQ ingest")               |
+| `AMQP_URL`                          | unset                                      | required with `amqp`                                                           |
+| `AMQP_QUEUE`, `AMQP_PREFETCH`       | `sensorgrid.telegrams`, 2 × `INGEST_BATCH` | the queue, and how many unacked telegrams a consumer holds                     |
 
 The non-default values exist so the benchmarks can compare them; `bench/README.md` has what each one costs.
+
+## RabbitMQ ingest (`INGEST_SOURCE=amqp`)
+
+The default path is the one the benchmarks measured: Mosquitto, and the app subscribes over MQTT. The other path puts a durable queue between the gateways and the app:
+
+```
+gateway ──MQTT gateways/<gw>/telegrams──▶ RabbitMQ MQTT plugin (:1883)
+                                              │  amq.topic, routing key gateways.<gw>.telegrams
+                                              ▼
+                              quorum queue sensorgrid.telegrams ──(6th failure)──▶ sensorgrid.dead ──▶ sensorgrid.telegrams.dead
+                                              │  AMQP, manual acks, prefetch 2 × batch
+                                              ▼
+                     AmqpConsumer ──▶ TelegramProcessor (same decode, batch, write as before)
+```
+
+Gateways don't change: they still publish MQTT, now to RabbitMQ's MQTT plugin. The topology is in `infra/rabbitmq/definitions.json`.
+
+```bash
+docker compose --profile rabbitmq up -d   # AMQP :5673, MQTT :1886, UI http://127.0.0.1:15673 (sensorgrid / sensorgrid)
+INGEST_SOURCE=amqp AMQP_URL=amqp://sensorgrid:sensorgrid@127.0.0.1:5673 bun run start:dev
+SIM_MQTT_URL=mqtt://sensorgrid:sensorgrid@127.0.0.1:1886 bun run demo:sim 50
+```
+
+Why a queue:
+
+- **Ack after write is built in.** Each telegram is acked by delivery tag once its batch is in MongoDB, and a crash hands everything unacked back to the queue. The MQTT path needs a hack for that (wrapping mqtt.js's packet writer, `INGEST_ACK=after-write` in `mqtt-listener.ts`), and Mosquitto's in-flight window caps the batch size.
+- **Competing consumers.** Several app instances on one queue split the telegrams, with no MQTT shared subscription (`$share/...`) to configure. That's how the Kubernetes setup below scales.
+- **A dead-letter queue.** A telegram whose batch fails to insert is nacked and requeued. With `x-delivery-limit` 5 the quorum queue redelivers it 5 times, then moves it to `sensorgrid.telegrams.dead` (header `x-death` reason `delivery_limit`) instead of retrying forever. Malformed telegrams never get there: they are acked and counted as `invalid`, as before. A MongoDB outage longer than a few minutes does: the telegrams a pod holds (at most a prefetch's worth; the rest wait in the queue) fail their batch 6 times and are dead-lettered. On k3s with MongoDB scaled to 0, 30 telegrams were all in the dead-letter queue within about 4 minutes. Once the database is back, move them to the main queue, with "Move messages" on the dead-letter queue's page in the UI (the shovel plugins are enabled for this), or with one API call:
+
+  ```bash
+  curl -u sensorgrid:sensorgrid -X PUT http://127.0.0.1:15673/api/parameters/shovel/%2F/replay-dead \
+    -H 'content-type: application/json' -d '{"value":{"src-uri":"amqp://","src-queue":"sensorgrid.telegrams.dead",
+    "src-delete-after":"queue-length","dest-uri":"amqp://","dest-exchange":"amq.topic"}}'
+  ```
+
+  Through `amq.topic`, each telegram keeps its routing key and so its gateway. "Move messages" sends them straight to a queue, so the routing key becomes the queue's name, and the consumer then reads the gateway from the `x-death` header. On k3s, all 30 were stored after the replay (27 readings, as many as the simulator's count of distinct readings).
+
+- **`AMQP_PREFETCH` must be at least the batch size.** Telegrams stay unacked until their batch is written, so with a prefetch below `INGEST_BATCH` a batch never fills: every flush waits `INGEST_FLUSH_MS`, and throughput is capped at prefetch per flush window. The default is two batches, so the next batch fills while one is being written.
+
+Checked on this laptop: `kill -9` of the app while 200 telegrams/s were arriving lost nothing (5,843 readings sent, 5,843 stored). A graceful stop (SIGTERM) stops consuming, writes the last batch, acks it, and only then closes. One detail found doing this: on a quorum queue, acks sent just before the channel closes can be lost, and those telegrams come back as duplicates (67 of 100 in a test). So shutdown makes one round trip (`checkQueue`) after the last acks. Copies still happen when a crash lands between the insert and the acks; `INGEST_DEDUPE=key` drops them.
+
+The costs: one more broker to run and watch, and a hop per telegram. A quorum queue on a single node has no replicas to make it safer and is slower than a classic queue (oee-lab measured 9,000 to 9,800 messages/s replayed against 15,000 for classic). It pays off with a three-node cluster. Not benchmarked here: `bench/` measures the MQTT path only.
+
+## Kubernetes
+
+`k8s/` runs the RabbitMQ path on a single-node cluster, made for the k3s that ships with Kiri (`kiri k8s start`). It's plain kustomize, so `kubectl apply -k` needs nothing else.
+
+| What                | Kind                                   | Notes                                                                                                                           |
+| ------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `mongo`             | StatefulSet (1), headless Service, PVC | no auth                                                                                                                         |
+| `rabbitmq`          | StatefulSet (1), Service, PVC          | AMQP 5672, MQTT 1883, UI 15672; config, plugins and definitions generated from `infra/rabbitmq/` (one copy for compose and k8s) |
+| `sensorgrid-api`    | Deployment (2), Service :3000          | HTTP only: no `MQTT_URL`, so no ingest                                                                                          |
+| `sensorgrid-ingest` | Deployment (2 to 4, HPA on CPU)        | `INGEST_SOURCE=amqp`, competing consumers; `INGEST_DEDUPE=key`, because one device's copies land on different pods              |
+| `sensorgrid-env`    | Secret                                 | `ADMIN_TOKEN`, `MONGODB_URI`, `AMQP_URL`                                                                                        |
+
+Both app Deployments use the same image (`Dockerfile`: Bun 1.5 alpine, production dependencies only, non-root, read-only root filesystem). Their probes: startup and readiness on `/ready` (MongoDB answers, indexes built), liveness on `/health`. On a pod stop, SIGTERM runs Nest's shutdown hooks, so the last batch is written and acked well within the 30 s grace period.
+
+k3s in Kiri has its own containerd, apart from Docker's image store, and no registry. So the image is built with Docker and imported into k3s (`imagePullPolicy: Never`):
+
+```bash
+export PATH="$PATH:$HOME/.kiri/bin"
+bun run k8s:image                        # docker build + docker save | ctr images import, in the kiri-k8s container
+kubectl --context kiri apply -k k8s/
+kubectl --context kiri -n sensorgrid get pods -w
+
+# In other shells (local ports chosen to not clash with docker compose):
+kubectl --context kiri -n sensorgrid port-forward svc/sensorgrid-api 3002:3000
+kubectl --context kiri -n sensorgrid port-forward svc/rabbitmq 1887:1883 15674:15672   # UI: http://127.0.0.1:15674
+
+SEED_API_URL=http://127.0.0.1:3002 bun run demo:seed     # overwrites .demo.json
+SIM_MQTT_URL=mqtt://sensorgrid:sensorgrid@127.0.0.1:1887 bun run demo:sim 100 60
+```
+
+Scale the ingest by hand by raising the HPA's floor (`kubectl scale` would be undone by the HPA): `kubectl --context kiri -n sensorgrid patch hpa sensorgrid-ingest -p '{"spec":{"minReplicas":3}}'`. Each pod shows up as a consumer of `sensorgrid.telegrams` in the RabbitMQ UI. After changing `src/`, run `bun run k8s:image` and `kubectl --context kiri -n sensorgrid rollout restart deploy`. Remove it all with `kubectl --context kiri delete -k k8s/`; the PVCs go with the namespace.
+
+Checked on Kiri's k3s v1.37: the simulator's distinct readings and the readings stored matched exactly with an ingest pod deleted mid-stream (3,131 of 3,131) and with two forced deletes (`--grace-period=0 --force`: 2,063 and 2,059). The simulator prints the count to compare against, because `INGEST_DEDUPE=key` keeps one reading per device, second and payload. At the simulator's rate that drops many genuine readings too. Real sensors send every few minutes, not several times a second.
+
+Dev only, on purpose:
+
+- No TLS anywhere, and no Ingress: k3s in Kiri runs without Traefik, so access is `kubectl port-forward`.
+- One MongoDB node without auth, and one RabbitMQ node (a quorum queue wants three).
+- Dev secrets checked in (`k8s/kustomization.yaml`, `infra/rabbitmq/definitions.json`). For anything real, create the `sensorgrid-env` Secret yourself, or use Sealed Secrets or External Secrets. Generate a new password hash for `definitions.json`, or create the user with the RabbitMQ Cluster Operator.
+- `INGEST_DEDUPE=key` is not atomic with the insert, so a crash between the two loses those readings on redelivery (see `ReadingsWriter.claimKeys`).
 
 ## The domain in two minutes
 
@@ -166,7 +255,7 @@ Look inside with `docker compose exec mongo mongosh sensorgrid`, then for exampl
 ## Not done on purpose
 
 - No user accounts: one API key per tenant, stored as a SHA-256 hash.
-- No MQTT auth or TLS (local Mosquitto only).
+- No MQTT auth or TLS on Mosquitto. RabbitMQ has a dev user, but no TLS either.
 - Acknowledged on receipt by default, so a crash loses the batch buffer (`INGEST_ACK=after-write` and bench section 5).
 - Duplicates from several gateways are kept unless `INGEST_DEDUPE` is set (bench section 6).
 - The landing-mode compactor runs on every instance; a real deployment needs a lock.
