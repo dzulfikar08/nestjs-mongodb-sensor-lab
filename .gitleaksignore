@@ -1,0 +1,2 @@
+# README example: $KEY is a shell variable read from .demo.json, not a key.
+f1f2be125f420da40c8ea15060d5c0f496384c2f:README.md:curl-auth-header:72
