@@ -42,6 +42,30 @@ export function toEvent(
   };
 }
 
+// Bytes of readings per produce request: half of Kafka's default 1 MB per record batch.
+const CHUNK_BYTES = 512 * 1024;
+
+// Splits messages into runs of at most `max` bytes of values (at least one each).
+export function chunks<T extends { value: Buffer }>(
+  messages: T[],
+  max: number,
+) {
+  const out: T[][] = [];
+  let current: T[] = [];
+  let bytes = 0;
+  for (const m of messages) {
+    if (current.length > 0 && bytes + m.value.length > max) {
+      out.push(current);
+      current = [];
+      bytes = 0;
+    }
+    current.push(m);
+    bytes += m.value.length;
+  }
+  if (current.length > 0) out.push(current);
+  return out;
+}
+
 // With INGEST_SOURCE=kafka, every batch the ingest stores is also published, before the
 // batch counts as done. So the telegrams' offsets are committed only once their readings
 // are in MongoDB and in Kafka; a failure in either redelivers the batch. Redelivered
@@ -69,15 +93,20 @@ export class ReadingsPublisher implements OnApplicationShutdown {
 
   async publish(batch: Reading[], rooms: (string | undefined)[]) {
     if (!this.producer || batch.length === 0) return;
-    await this.producer.send({
-      messages: batch.map((r, i) => ({
-        topic: this.kafka.readingsTopic,
-        key: r.meta.deviceId,
-        value: Buffer.from(
-          JSON.stringify(toEvent(r, rooms[i], this.ingest.dedupeMs)),
-        ),
-      })),
-    });
+    const messages = batch.map((r, i) => ({
+      topic: this.kafka.readingsTopic,
+      key: r.meta.deviceId,
+      value: Buffer.from(
+        JSON.stringify(toEvent(r, rooms[i], this.ingest.dedupeMs)),
+      ),
+    }));
+    // In chunks, one after another (so each device's readings stay in order). A batch
+    // can come almost entirely from one telegrams partition, a few hundred devices; keyed
+    // the same way, all of its readings then land on one readings partition, and Kafka
+    // refuses a record batch over 1 MB (message.max.bytes). Found by the drain benchmark:
+    // 4,490 readings from 152 devices, 1.1 MB, refused on every redelivery.
+    for (const chunk of chunks(messages, CHUNK_BYTES))
+      await this.producer.send({ messages: chunk });
   }
 
   async onApplicationShutdown() {

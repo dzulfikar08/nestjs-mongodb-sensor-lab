@@ -45,8 +45,11 @@ export const kafkaConfig = registerAs('kafka', () => {
       optional(process.env, 'KAFKA_INGEST_GROUP') ?? 'sensorgrid-ingest',
     resultsGroup:
       optional(process.env, 'KAFKA_RESULTS_GROUP') ?? 'sensorgrid-results',
-    // Telegrams handed to the processor and not yet stored, per instance. Like
-    // AMQP_PREFETCH: below the batch size a batch never fills. 0 = 2 x INGEST_BATCH.
+    // Telegrams handed to the processor and not yet stored, per instance. While one
+    // batch is being written the next one fills, up to this many, so it also caps the
+    // batch size. 0 = 10 x INGEST_BATCH: measured at 1,000 devices, 2 x batch drained a
+    // backlog at ~39,000/s and 10 x at ~110,000/s (docs/kafka-flink-writeup.md). More in
+    // flight also means more redelivered after a crash (MongoDB's dedupe key drops them).
     inFlight: int(process.env, 'KAFKA_IN_FLIGHT', 0),
     // Store room stats and alerts from the Flink job (sensorgrid.room-stats,
     // sensorgrid.alerts) in MongoDB.

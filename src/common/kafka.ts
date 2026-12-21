@@ -12,6 +12,7 @@ import {
   type Serializer,
 } from '@platformatic/kafka';
 import type { KafkaConfig } from '@/config/kafka.config.js';
+import { errorDetail } from './errors.js';
 
 const asIs: Serializer<Buffer> = (data) => data;
 
@@ -108,7 +109,7 @@ export class ConsumeLoop {
       } catch (err) {
         if (this.stopping) break;
         this.log.error(
-          `${(err as Error).message}; consuming again in ${this.retryMs} ms`,
+          `${errorDetail(err)}; consuming again in ${this.retryMs} ms`,
         );
         await this.stream?.close().catch(() => {});
         await new Promise((r) => setTimeout(r, this.retryMs));

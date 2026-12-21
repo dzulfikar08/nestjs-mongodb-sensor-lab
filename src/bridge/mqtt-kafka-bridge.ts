@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { connect, type MqttClient } from 'mqtt';
 import { createProducer } from '@/common/kafka.js';
+import { errorDetail } from '@/common/errors.js';
 import { holdAcks } from '@/common/mqtt-acks.js';
 import { bridgeConfig, type BridgeConfig } from '@/config/bridge.config.js';
 import { kafkaConfig, type KafkaConfig } from '@/config/kafka.config.js';
@@ -85,7 +86,7 @@ export class MqttKafkaBridge
       this.stats.forwarded++;
     } catch (err) {
       this.stats.failed++;
-      this.log.error(`send failed: ${(err as Error).message}; reconnecting`);
+      this.log.error(`send failed: ${errorDetail(err)}; reconnecting`);
       // No ack went out; a new connection makes the broker resend what's unacked.
       this.client?.stream.destroy();
       throw err;
