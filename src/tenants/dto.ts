@@ -13,7 +13,8 @@ export class CreatedTenantDto {
   @ApiProperty() id: string;
   @ApiProperty() name: string;
   @ApiProperty({
-    description: 'Shown only once. Send it as the x-api-key header.',
+    description:
+      'Shown only once. Send it as the x-api-key header. Only its hash is stored.',
   })
   apiKey: string;
 }

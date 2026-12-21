@@ -1,5 +1,6 @@
 import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
+import { SkipThrottle } from '@nestjs/throttler';
 import {
   ApiOkResponse,
   ApiServiceUnavailableResponse,
@@ -8,6 +9,8 @@ import {
 import { ErrorResponseDto } from '@/common/error-response.dto.js';
 import mongoose from 'mongoose';
 
+// Probes poll these every few seconds; they never count against the rate limit.
+@SkipThrottle()
 @ApiTags('health')
 @Controller()
 export class HealthController {

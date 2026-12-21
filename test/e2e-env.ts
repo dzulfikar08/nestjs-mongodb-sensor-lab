@@ -5,3 +5,5 @@ process.env.MONGODB_URI =
   process.env.E2E_MONGODB_URI ?? 'mongodb://127.0.0.1:27018/sensorgrid_test';
 process.env.ADMIN_TOKEN = 'test-admin';
 process.env.MQTT_URL = ''; // the HTTP API only; no broker needed
+// Low enough that the last test can reach it; the other tests stay well below.
+process.env.RATE_LIMIT_PER_MIN = '300';

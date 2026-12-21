@@ -6,6 +6,7 @@ import {
   HttpCode,
   Param,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -22,7 +23,7 @@ import {
 import { ErrorResponseDto } from '@/common/error-response.dto.js';
 import { ApiKeyGuard, TenantId } from '@/common/api-key.guard.js';
 import { DevicesService } from './devices.service.js';
-import { CommissionDeviceDto, DeviceDto } from './dto.js';
+import { CommissionDeviceDto, DeviceDto, ListQueryDto } from './dto.js';
 
 @ApiTags('devices')
 @ApiSecurity('api-key')
@@ -54,8 +55,17 @@ export class DevicesController {
 
   @Get()
   @ApiOkResponse({ type: [DeviceDto] })
-  async list(@TenantId() tenantId: string): Promise<DeviceDto[]> {
-    return (await this.devices.list(tenantId)).map((d) => DeviceDto.from(d));
+  @ApiBadRequestResponse({
+    type: ErrorResponseDto,
+    description: 'Invalid limit or offset',
+  })
+  async list(
+    @TenantId() tenantId: string,
+    @Query() page: ListQueryDto,
+  ): Promise<DeviceDto[]> {
+    return (await this.devices.list(tenantId, page)).map((d) =>
+      DeviceDto.from(d),
+    );
   }
 
   // Declared before ':eurid' so 'deleted' isn't taken for a radio ID.
@@ -64,8 +74,15 @@ export class DevicesController {
     type: [DeviceDto],
     description: 'Soft-deleted devices, newest first',
   })
-  async listDeleted(@TenantId() tenantId: string): Promise<DeviceDto[]> {
-    return (await this.devices.listDeleted(tenantId)).map((d) =>
+  @ApiBadRequestResponse({
+    type: ErrorResponseDto,
+    description: 'Invalid limit or offset',
+  })
+  async listDeleted(
+    @TenantId() tenantId: string,
+    @Query() page: ListQueryDto,
+  ): Promise<DeviceDto[]> {
+    return (await this.devices.listDeleted(tenantId, page)).map((d) =>
       DeviceDto.from(d),
     );
   }

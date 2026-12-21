@@ -5,8 +5,10 @@ import { PROFILES } from '@/profiles/eep.js';
 export type DeviceDocument = HydratedDocument<Device>;
 
 export const LIVE_EURID_INDEX = 'eurid_live';
-// The index before soft delete: unique over every row, deleted ones included.
-export const OLD_EURID_INDEX = 'eurid_1';
+// Indexes earlier versions built, which DevicesService drops at startup:
+// eurid_1, unique over every row (before soft delete), would block re-commissioning;
+// tenantId_1_name_1 is a prefix of the list's index (with eurid, for stable pages).
+export const OLD_INDEXES = ['eurid_1', 'tenantId_1_name_1'];
 
 // A commissioned sensor. The EURID is the 32-bit radio ID printed on the device
 // (8 hex digits); a radio ID can belong to only one tenant at a time.
@@ -59,4 +61,4 @@ DeviceSchema.index(
   },
 );
 // A tenant's device list, sorted by name. Also serves "this tenant's device X".
-DeviceSchema.index({ tenantId: 1, name: 1 });
+DeviceSchema.index({ tenantId: 1, name: 1, eurid: 1 });

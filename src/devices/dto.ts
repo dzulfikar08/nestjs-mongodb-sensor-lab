@@ -1,13 +1,16 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsIn,
+  IsInt,
+  Max,
+  Min,
   IsNotEmpty,
   IsOptional,
   IsString,
   Matches,
   MaxLength,
 } from 'class-validator';
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { PROFILES } from '@/profiles/eep.js';
 import { Device } from './device.schema.js';
 
@@ -37,6 +40,30 @@ export class CommissionDeviceDto {
   @IsString()
   @MaxLength(100)
   location?: string;
+}
+
+// Lists are paged: a tenant with thousands of devices gets them in pages, not one
+// response that grows without bound.
+export class ListQueryDto {
+  @ApiPropertyOptional({ default: 100, minimum: 1, maximum: 1000 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(1000)
+  limit: number = 100;
+
+  @ApiPropertyOptional({
+    default: 0,
+    minimum: 0,
+    description: 'Devices to skip; the next page starts at offset + limit',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(100_000)
+  offset: number = 0;
 }
 
 // What the API returns for a device: no internal ids or Mongo fields.

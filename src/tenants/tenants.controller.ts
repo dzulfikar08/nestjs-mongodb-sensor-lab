@@ -1,8 +1,17 @@
-import { Body, Controller, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  HttpCode,
+  Param,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiCreatedResponse,
   ApiHeader,
+  ApiNotFoundResponse,
+  ApiOkResponse,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
@@ -30,5 +39,19 @@ export class TenantsController {
   })
   create(@Body() body: CreateTenantDto): Promise<CreatedTenantDto> {
     return this.tenants.create(body.name);
+  }
+
+  @Post(':id/api-key')
+  @HttpCode(200)
+  @ApiOkResponse({
+    type: CreatedTenantDto,
+    description: 'A new API key; the old one stops working at once',
+  })
+  @ApiNotFoundResponse({
+    type: ErrorResponseDto,
+    description: 'No such tenant',
+  })
+  rotateKey(@Param('id') id: string): Promise<CreatedTenantDto> {
+    return this.tenants.rotateKey(id);
   }
 }

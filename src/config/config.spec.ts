@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { appConfig } from './app.config.js';
 import { flag, int, oneOf, required } from './env.js';
 import { ingestConfig } from './ingest.config.js';
 
@@ -68,5 +69,35 @@ describe('ingest config', () => {
         AMQP_PREFETCH: '50',
       }).amqpPrefetch,
     ).toBe(50);
+  });
+});
+
+describe('app config', () => {
+  const load = (env: Record<string, string>) => {
+    const saved = { ...process.env };
+    process.env = { MONGODB_URI: 'mongodb://x', ...env };
+    try {
+      return appConfig();
+    } finally {
+      process.env = saved;
+    }
+  };
+
+  it('refuses a short admin token in production only', () => {
+    expect(() =>
+      load({ NODE_ENV: 'production', ADMIN_TOKEN: 'change-me' }),
+    ).toThrow('at least 32');
+    expect(
+      load({ NODE_ENV: 'production', ADMIN_TOKEN: 'x'.repeat(32) }).adminToken,
+    ).toHaveLength(32);
+    expect(load({ ADMIN_TOKEN: 'change-me' }).adminToken).toBe('change-me');
+  });
+
+  it('leaves rate limiting and access logs off by default (the benchmarks)', () => {
+    const c = load({ ADMIN_TOKEN: 't' });
+    expect(c.rateLimitPerMin).toBe(0);
+    expect(c.accessLog).toBe(false);
+    expect(c.logFormat).toBe('text');
+    expect(() => load({ ADMIN_TOKEN: 't', LOG_FORMAT: 'xml' })).toThrow();
   });
 });

@@ -1,18 +1,21 @@
 // Needs the local Mongo from docker-compose (bun run infra:up). Uses its own database,
 // set in test/e2e-env.ts.
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { INestApplication } from '@nestjs/common';
 import { getConnectionToken } from '@nestjs/mongoose';
 import { Test } from '@nestjs/testing';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { SwaggerModule } from '@nestjs/swagger';
 import mongoose, { type Connection } from 'mongoose';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { AppModule } from '@/app.module.js';
+import { configureHttp } from '@/common/http.js';
+import { appConfig, type AppConfig } from '@/config/app.config.js';
 import { DevicesService } from '@/devices/devices.service.js';
+import { openApiConfig } from '@/openapi.js';
 
 describe('tenant isolation (e2e)', () => {
-  let app: INestApplication;
+  let app: NestExpressApplication;
   // getHttpServer() is typed any; name the type once here.
   const server = () => app.getHttpServer() as App;
   type Tenant = { id: string; apiKey: string };
@@ -29,7 +32,11 @@ describe('tenant isolation (e2e)', () => {
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
-    app = moduleRef.createNestApplication();
+    // The same HTTP stack as main.ts: headers, body limit, request ids.
+    app = moduleRef.createNestApplication<NestExpressApplication>({
+      bodyParser: false,
+    });
+    configureHttp(app, app.get<AppConfig>(appConfig.KEY));
     await app.init();
   });
 
@@ -197,10 +204,7 @@ describe('tenant isolation (e2e)', () => {
   });
 
   it('sends errors in the shape /docs documents', async () => {
-    const spec = SwaggerModule.createDocument(
-      app,
-      new DocumentBuilder().build(),
-    );
+    const spec = SwaggerModule.createDocument(app, openApiConfig());
     const schema = spec.components?.schemas?.ErrorResponseDto as {
       properties: Record<string, unknown>;
     };
@@ -215,8 +219,11 @@ describe('tenant isolation (e2e)', () => {
         code,
       );
     }
-    for (const code of ['200', '401', '404', '409']) {
+    for (const code of ['200', '401', '404', '409', '429']) {
       expect(responses('/devices/{eurid}/restore', 'post')).toContain(code);
+    }
+    for (const code of ['200', '401', '404']) {
+      expect(responses('/tenants/{id}/api-key', 'post')).toContain(code);
     }
 
     // The real bodies have exactly the documented fields.
@@ -233,6 +240,21 @@ describe('tenant isolation (e2e)', () => {
       await http.post('/devices').set(key).send({}).expect(400),
       await http.get('/devices/0501FFFF').set(key).expect(404),
       await http.post('/devices').set(key).send(device).expect(409),
+      await http
+        .post('/tenants/000000000000000000000000/api-key')
+        .set(admin)
+        .expect(404),
+      await http
+        .post('/tenants')
+        .set(admin)
+        .send({ name: 'x'.repeat(20_000) })
+        .expect(413),
+      await http
+        .post('/tenants')
+        .set(admin)
+        .set('content-type', 'application/json')
+        .send('{"name":')
+        .expect(400),
     ];
     for (const res of errors) {
       expect(Object.keys(res.body as object).sort()).toEqual(documented);
@@ -242,5 +264,95 @@ describe('tenant isolation (e2e)', () => {
   it('answers health and readiness', async () => {
     await request(server()).get('/health').expect(200, { status: 'ok' });
     await request(server()).get('/ready').expect(200, { status: 'ok' });
+  });
+
+  it('rotates a tenant key: the old one stops working at once', async () => {
+    const http = request(server());
+    const t = (
+      await http.post('/tenants').set(admin).send({ name: 'E' }).expect(201)
+    ).body as Tenant;
+    await http.get('/devices').set('x-api-key', t.apiKey).expect(200);
+    const rotated = (
+      await http.post(`/tenants/${t.id}/api-key`).set(admin).expect(200)
+    ).body as Tenant & { name: string };
+    expect(rotated).toMatchObject({ id: t.id, name: 'E' });
+    expect(rotated.apiKey).not.toBe(t.apiKey);
+    await http.get('/devices').set('x-api-key', t.apiKey).expect(401);
+    await http.get('/devices').set('x-api-key', rotated.apiKey).expect(200);
+    await http.post(`/tenants/${t.id}/api-key`).expect(401);
+    await http.post('/tenants/not-an-id/api-key').set(admin).expect(404);
+  });
+
+  it('pages device lists by name, then radio ID', async () => {
+    const http = request(server());
+    const { apiKey } = (
+      await http.post('/tenants').set(admin).send({ name: 'F' }).expect(201)
+    ).body as Tenant;
+    const key = { 'x-api-key': apiKey };
+    for (const [eurid, name] of [
+      ['0501B003', 'b'],
+      ['0501B001', 'a'],
+      ['0501B002', 'a'],
+    ])
+      await http
+        .post('/devices')
+        .set(key)
+        .send({ eurid, eep: 'A5-02-05', name })
+        .expect(201);
+    const page = async (q: string) =>
+      (
+        (await http.get(`/devices?${q}`).set(key).expect(200)).body as {
+          eurid: string;
+        }[]
+      ).map((d) => d.eurid);
+    expect(await page('limit=2')).toEqual(['0501B001', '0501B002']);
+    expect(await page('limit=2&offset=2')).toEqual(['0501B003']);
+    await http.get('/devices?limit=0').set(key).expect(400);
+    await http.get('/devices?limit=1001').set(key).expect(400);
+    await http.get('/devices/deleted?offset=-1').set(key).expect(400);
+  });
+
+  it('sends security headers and a request id', async () => {
+    const res = await request(server()).get('/health').expect(200);
+    expect(res.headers['x-powered-by']).toBeUndefined();
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['content-security-policy']).toContain(
+      "default-src 'none'",
+    );
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
+    const echoed = await request(server())
+      .get('/health')
+      .set('x-request-id', 'client-req.42');
+    expect(echoed.headers['x-request-id']).toBe('client-req.42');
+    const replaced = await request(server())
+      .get('/health')
+      .set('x-request-id', 'bad id with spaces');
+    expect(replaced.headers['x-request-id']).not.toContain('bad');
+    // Swagger UI's pages (not mounted in this test) get a CSP that lets them load.
+    const docs = await request(server()).get('/docs/');
+    expect(docs.headers['content-security-policy']).toContain(
+      "default-src 'self'",
+    );
+  });
+
+  // Last: it uses up this client's budget (RATE_LIMIT_PER_MIN=300 in e2e-env.ts).
+  it('rate limits per client, with Retry-After, but never the probes', async () => {
+    const http = request(server());
+    let limited: request.Response | undefined;
+    for (let i = 0; i < 400 && !limited; i++) {
+      const res = await http.get('/devices').set('x-api-key', 'guess');
+      if (res.status === 429) limited = res;
+      else expect(res.status).toBe(401);
+    }
+    expect(limited).toBeDefined();
+    expect(Number(limited!.headers['retry-after'])).toBeGreaterThan(0);
+    expect(Object.keys(limited!.body as object).sort()).toEqual([
+      'error',
+      'message',
+      'statusCode',
+    ]);
+    await http.get('/health').expect(200);
+    await http.get('/ready').expect(200);
   });
 });

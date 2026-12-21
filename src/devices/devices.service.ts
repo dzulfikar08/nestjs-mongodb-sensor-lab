@@ -7,13 +7,14 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, mongo, Types } from 'mongoose';
-import { Device, OLD_EURID_INDEX } from './device.schema.js';
+import { Device, OLD_INDEXES } from './device.schema.js';
 import { CommissionDeviceDto } from './dto.js';
 
 const DUPLICATE_KEY = 11000;
 const INDEX_NOT_FOUND = 27;
 const NAMESPACE_NOT_FOUND = 26;
 const LIVE = { deletedAt: null };
+type Page = { limit: number; offset: number };
 
 export interface LastSeen {
   eurid: string;
@@ -30,17 +31,18 @@ export class DevicesService implements OnModuleInit {
     @InjectModel(Device.name) private readonly devices: Model<Device>,
   ) {}
 
-  // Databases from before soft delete have a unique index over every row, which would
-  // block commissioning a radio ID again after a delete. Mongoose builds the new index
-  // but never drops old ones, so drop it here. Safe with several replicas starting at
-  // once: whoever loses the race gets "index not found".
+  // Mongoose builds new indexes but never drops old ones, so drop what earlier versions
+  // built (see OLD_INDEXES). Safe with several replicas starting at once: whoever loses
+  // the race gets "index not found".
   async onModuleInit(): Promise<void> {
-    try {
-      await this.devices.collection.dropIndex(OLD_EURID_INDEX);
-      this.log.log(`dropped the old ${OLD_EURID_INDEX} index (soft delete)`);
-    } catch (err) {
-      const code = (err as { code?: number }).code;
-      if (code !== INDEX_NOT_FOUND && code !== NAMESPACE_NOT_FOUND) throw err;
+    for (const name of OLD_INDEXES) {
+      try {
+        await this.devices.collection.dropIndex(name);
+        this.log.log(`dropped the old ${name} index`);
+      } catch (err) {
+        const code = (err as { code?: number }).code;
+        if (code !== INDEX_NOT_FOUND && code !== NAMESPACE_NOT_FOUND) throw err;
+      }
     }
   }
 
@@ -69,21 +71,26 @@ export class DevicesService implements OnModuleInit {
     }
   }
 
-  list(tenantId: string): Promise<Device[]> {
+  // Sorted by name, then radio ID, so pages don't overlap when two devices share a name.
+  list(tenantId: string, page: Page): Promise<Device[]> {
     return this.devices
       .find({ tenantId: new Types.ObjectId(tenantId), ...LIVE })
-      .sort({ name: 1 })
+      .sort({ name: 1, eurid: 1 })
+      .skip(page.offset)
+      .limit(page.limit)
       .lean();
   }
 
   // The tenant's deleted devices, newest first, so a delete can be undone.
-  listDeleted(tenantId: string): Promise<Device[]> {
+  listDeleted(tenantId: string, page: Page): Promise<Device[]> {
     return this.devices
       .find({
         tenantId: new Types.ObjectId(tenantId),
         deletedAt: { $ne: null },
       })
-      .sort({ deletedAt: -1 })
+      .sort({ deletedAt: -1, _id: -1 })
+      .skip(page.offset)
+      .limit(page.limit)
       .lean();
   }
 
