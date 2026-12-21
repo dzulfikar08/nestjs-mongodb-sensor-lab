@@ -1,17 +1,21 @@
 # Local infrastructure: MongoDB, an MQTT broker (the "gateway" side) and a database browser.
 # Host ports are 27018 and 1884 so they don't clash with anything already on 27017/1883.
+# restart: unless-stopped brings them back after the Docker VM restarts, unless you stopped them.
 services:
   mongo:
     image: mongo:8
+    restart: unless-stopped
     ports: ['127.0.0.1:27018:27017']
     volumes: [mongo-data:/data/db]
   mqtt:
     image: eclipse-mosquitto:2
+    restart: unless-stopped
     ports: ['127.0.0.1:1884:1883']
     volumes: [./infra/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro]
   # Browse the database at http://127.0.0.1:8081 (no login: dev only, bound to localhost).
   mongo-express:
     image: mongo-express:1
+    restart: unless-stopped
     depends_on: [mongo]
     ports: ['127.0.0.1:8081:8081']
     environment:
@@ -22,6 +26,7 @@ services:
   # Management UI: http://127.0.0.1:15673 (sensorgrid / sensorgrid).
   rabbitmq:
     image: rabbitmq:4.2.9-management-alpine@sha256:3c183621981f7b5535650833a7bb7abf79fcce7dec753bf31ff7d1d221fce2c2
+    restart: unless-stopped
     profiles: [rabbitmq]
     hostname: rabbitmq
     ports:
@@ -36,6 +41,7 @@ services:
   # Only for bench/storage.ts: docker compose --profile bench up -d clickhouse
   clickhouse:
     image: clickhouse/clickhouse-server:26.11.15.10
+    restart: unless-stopped
     profiles: [bench]
     ports: ['127.0.0.1:8124:8123']
     environment:
