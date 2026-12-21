@@ -15,12 +15,20 @@ updates:
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }
-  # The Flink job: Maven dependencies and its Dockerfile's images.
+  # The Flink job: Maven dependencies and its Dockerfile's images. Flink itself, its Kafka
+  # connector (built per Flink version, e.g. 5.1.0-2.3) and the flink image move together,
+  # by hand: Dependabot would bump one and leave the others. JUnit stays on the version
+  # flink-test-utils brings (its vintage engine must match; JUnit 6 fails the tests).
   - package-ecosystem: maven
     directory: /flink
     schedule: { interval: weekly }
     groups:
       flink: { patterns: ['*'] }
+    ignore:
+      - dependency-name: 'org.apache.flink:*'
+      - dependency-name: 'org.junit.jupiter:*'
   - package-ecosystem: docker
     directory: /flink
     schedule: { interval: weekly }
+    ignore:
+      - dependency-name: flink
