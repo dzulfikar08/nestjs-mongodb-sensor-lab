@@ -5,9 +5,9 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
-import { ErrorResponseDto } from '../common/error-response.dto.js';
-import { AdminGuard } from '../common/admin.guard.js';
-import { ReadingsWriter } from '../readings/readings.writer.js';
+import { ErrorResponseDto } from '@/common/error-response.dto.js';
+import { AdminGuard } from '@/common/admin.guard.js';
+import { ReadingsWriter } from '@/readings/readings.writer.js';
 import { TelegramProcessor } from './telegram-processor.js';
 
 @ApiTags('ingest')

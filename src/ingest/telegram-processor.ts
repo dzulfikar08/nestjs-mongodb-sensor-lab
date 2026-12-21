@@ -1,10 +1,10 @@
 import { Inject, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Types } from 'mongoose';
-import { ingestConfig, type IngestConfig } from '../config/ingest.config.js';
-import { DevicesService } from '../devices/devices.service.js';
-import { decodeTelegram } from '../profiles/eep.js';
-import { Reading } from '../readings/reading.schema.js';
-import { ReadingsWriter } from '../readings/readings.writer.js';
+import { ingestConfig, type IngestConfig } from '@/config/ingest.config.js';
+import { DevicesService } from '@/devices/devices.service.js';
+import { decodeTelegram } from '@/profiles/eep.js';
+import { Reading } from '@/readings/reading.schema.js';
+import { ReadingsWriter } from '@/readings/readings.writer.js';
 import { parseTelegram } from './telegram.js';
 
 type DeviceRef = { tenantId: Types.ObjectId; eep: string } | null;

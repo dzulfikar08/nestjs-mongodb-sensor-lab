@@ -1,8 +1,8 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
-import { DevicesService } from '../devices/devices.service.js';
-import { PROFILES } from '../profiles/eep.js';
+import { DevicesService } from '@/devices/devices.service.js';
+import { PROFILES } from '@/profiles/eep.js';
 import { BUCKETS, ReadingDto, SeriesDto, SeriesQueryDto } from './dto.js';
 import { Reading } from './reading.schema.js';
 

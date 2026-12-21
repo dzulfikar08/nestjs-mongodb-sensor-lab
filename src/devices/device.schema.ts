@@ -1,6 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Types } from 'mongoose';
-import { PROFILES } from '../profiles/eep.js';
+import { PROFILES } from '@/profiles/eep.js';
 
 export type DeviceDocument = HydratedDocument<Device>;
 

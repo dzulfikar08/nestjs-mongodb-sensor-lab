@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, mongo, Types } from 'mongoose';
-import { ingestConfig, type IngestConfig } from '../config/ingest.config.js';
+import { ingestConfig, type IngestConfig } from '@/config/ingest.config.js';
 import { Reading } from './reading.schema.js';
 
 const DUPLICATE_KEY = 11000;

@@ -5,7 +5,7 @@ import {
   ApiServiceUnavailableResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { ErrorResponseDto } from '../common/error-response.dto.js';
+import { ErrorResponseDto } from '@/common/error-response.dto.js';
 import mongoose from 'mongoose';
 
 @ApiTags('health')

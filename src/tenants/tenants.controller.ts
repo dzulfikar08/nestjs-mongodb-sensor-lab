@@ -6,8 +6,8 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
-import { ErrorResponseDto } from '../common/error-response.dto.js';
-import { AdminGuard } from '../common/admin.guard.js';
+import { ErrorResponseDto } from '@/common/error-response.dto.js';
+import { AdminGuard } from '@/common/admin.guard.js';
 import { CreatedTenantDto, CreateTenantDto } from './dto.js';
 import { TenantsService } from './tenants.service.js';
 

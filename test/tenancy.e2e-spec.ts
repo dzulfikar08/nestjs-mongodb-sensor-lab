@@ -8,8 +8,8 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import mongoose, { type Connection } from 'mongoose';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
-import { AppModule } from '../src/app.module.js';
-import { DevicesService } from '../src/devices/devices.service.js';
+import { AppModule } from '@/app.module.js';
+import { DevicesService } from '@/devices/devices.service.js';
 
 describe('tenant isolation (e2e)', () => {
   let app: INestApplication;

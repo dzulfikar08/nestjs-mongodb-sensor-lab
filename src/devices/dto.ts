@@ -8,7 +8,7 @@ import {
   MaxLength,
 } from 'class-validator';
 import { Transform } from 'class-transformer';
-import { PROFILES } from '../profiles/eep.js';
+import { PROFILES } from '@/profiles/eep.js';
 import { Device } from './device.schema.js';
 
 export class CommissionDeviceDto {

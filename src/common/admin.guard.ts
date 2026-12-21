@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { timingSafeEqual } from 'node:crypto';
 import type { Request } from 'express';
-import { appConfig, type AppConfig } from '../config/app.config.js';
+import { appConfig, type AppConfig } from '@/config/app.config.js';
 
 // Protects platform-operator endpoints (creating tenants, ingest stats) with a shared token.
 @Injectable()

@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
-import { DevicesModule } from '../devices/devices.module.js';
-import { TenantsModule } from '../tenants/tenants.module.js';
+import { DevicesModule } from '@/devices/devices.module.js';
+import { TenantsModule } from '@/tenants/tenants.module.js';
 import { Reading, ReadingSchema } from './reading.schema.js';
 import { ReadingsController } from './readings.controller.js';
 import { ReadingsService } from './readings.service.js';

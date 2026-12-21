@@ -13,7 +13,7 @@ import {
   type ConsumeMessage,
   type RecoveringChannelModel,
 } from 'amqplib';
-import { ingestConfig, type IngestConfig } from '../config/ingest.config.js';
+import { ingestConfig, type IngestConfig } from '@/config/ingest.config.js';
 import { TelegramProcessor } from './telegram-processor.js';
 
 // INGEST_SOURCE=amqp: gateways still speak MQTT, to RabbitMQ's MQTT plugin, which routes

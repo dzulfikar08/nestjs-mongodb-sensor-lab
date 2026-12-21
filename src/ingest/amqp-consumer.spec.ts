@@ -1,6 +1,6 @@
 import { describe, expect, it, mock } from 'bun:test';
 import type { ChannelModel, ConsumeMessage } from 'amqplib';
-import type { IngestConfig } from '../config/ingest.config.js';
+import type { IngestConfig } from '@/config/ingest.config.js';
 import type { TelegramProcessor } from './telegram-processor.js';
 
 // amqplib's connect is replaced before AmqpConsumer is imported: no broker needed.

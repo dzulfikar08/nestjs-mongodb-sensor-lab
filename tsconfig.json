@@ -18,7 +18,8 @@
     "skipLibCheck": true,
     "strict": true,
     "strictPropertyInitialization": false,
-    "types": ["bun"]
+    "types": ["bun"],
+    "paths": { "@/*": ["./src/*"] }
   },
   "exclude": ["node_modules", "dist", "bench"]
 }

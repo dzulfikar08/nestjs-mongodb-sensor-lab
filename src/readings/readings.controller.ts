@@ -7,8 +7,8 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
-import { ErrorResponseDto } from '../common/error-response.dto.js';
-import { ApiKeyGuard, TenantId } from '../common/api-key.guard.js';
+import { ErrorResponseDto } from '@/common/error-response.dto.js';
+import { ApiKeyGuard, TenantId } from '@/common/api-key.guard.js';
 import {
   LatestQueryDto,
   ReadingDto,

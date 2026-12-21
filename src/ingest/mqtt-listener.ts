@@ -6,7 +6,7 @@ import {
   OnApplicationShutdown,
 } from '@nestjs/common';
 import { connect, MqttClient, type Packet } from 'mqtt';
-import { ingestConfig, type IngestConfig } from '../config/ingest.config.js';
+import { ingestConfig, type IngestConfig } from '@/config/ingest.config.js';
 import { TelegramProcessor } from './telegram-processor.js';
 
 // Gateways publish each telegram to gateways/<gatewayId>/telegrams.

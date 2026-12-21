@@ -25,7 +25,7 @@ Validation works with Zod, Valibot, ArkType or any other Standard Schema library
 
 A route handler can return a web `Response`, a `ReadableStream` or an async generator, and Nest streams it as it's produced (https://docs.nestjs.com/http/streaming-responses.md).
 
-Nest's packages are ESM only, and this project is ESM too: relative imports end in `.js`, `__dirname` doesn't exist (use `import.meta.dirname`), and tests run on `bun test`, so mocks are `mock()` from `bun:test`, not `vi.fn()` or `jest.fn()`.
+Nest's packages are ESM only, and this project is ESM too: relative imports end in `.js` (TypeScript never rewrites import paths), anything outside the current folder is imported as `@/…` from `src/` (`paths` in `tsconfig.json`; `bun build` inlines it, so `dist/` still runs on Node), `__dirname` doesn't exist (use `import.meta.dirname`), and tests run on `bun test`, so mocks are `mock()` from `bun:test`, not `vi.fn()` or `jest.fn()`.
 
 In this project, `src/main.ts` creates the app and listens on `PORT` (3000 by default) and `src/app.module.ts` is the root module that imports the others. Unit tests sit beside the code as `*.spec.ts` and the e2e test is in `test/`; `bun test` runs them (`bun test`, `bun run test:e2e`); import `describe`, `it`, `expect`, `mock` from `bun:test`.
 

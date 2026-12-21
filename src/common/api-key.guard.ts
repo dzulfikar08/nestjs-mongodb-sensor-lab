@@ -6,7 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import type { Request } from 'express';
-import { TenantsService } from '../tenants/tenants.service.js';
+import { TenantsService } from '@/tenants/tenants.service.js';
 
 // A request that passed ApiKeyGuard.
 interface TenantRequest extends Request {
