@@ -5,15 +5,16 @@
 //
 // bun run build first. Needs MongoDB and Mosquitto (bun run infra:up) and Kafka
 // (docker compose --profile kafka up -d kafka). Results: one JSON line per run on
-// stdout and in docs/results/kafka.jsonl.
+// stdout and in docs/results/kafka.jsonl. --source amqp needs RabbitMQ
+// (docker compose --profile rabbitmq up -d rabbitmq).
 //
-//   bun scripts/bench-kafka.ts drain --source kafka|mqtt [--total 200000] [--devices 1000]
+//   bun scripts/bench-kafka.ts drain --source kafka|mqtt|amqp [--total 200000] [--devices 1000]
 //                                    [--consumers 1] [--publish 0|1]
 //   bun scripts/bench-kafka.ts latency --rate 500 [--seconds 30] [--flush-ms 1000]
 //
 // drain: with the ingest stopped, queue `total` telegrams (one per device per minute of
-//   simulated time) in Mosquitto (a persistent session) or in a fresh Kafka topic (6
-//   partitions), then start `consumers` ingest processes (node dist/main.js) and time
+//   simulated time) in Mosquitto (a persistent session), in RabbitMQ's queue (published
+//   over its MQTT plugin, as gateways would) or in a fresh Kafka topic (6 partitions), then start `consumers` ingest processes (node dist/main.js) and time
 //   first telegram received -> last batch written, across all of them. Checks that every
 //   telegram arrived and every reading is in MongoDB. --publish 1 also publishes the
 //   readings for Flink (the Kafka path's real setting).
@@ -53,6 +54,28 @@ const MONGO = env.MONGODB_URI.replace(
 );
 const run = `bench-${Date.now().toString(36)}`;
 const devices = Number(arg('devices', '1000'));
+// RabbitMQ (compose profile rabbitmq): gateways publish over its MQTT plugin, the app
+// consumes the queue over AMQP; the management API purges and counts the queue.
+const RABBIT_MQTT = arg(
+  'rabbit-mqtt-url',
+  'mqtt://gateway:gateway@127.0.0.1:1886',
+);
+const AMQP_URL = arg('amqp-url', 'amqp://sensorgrid:sensorgrid@127.0.0.1:5673');
+// --queue: another queue bound to amq.topic (a classic one, to compare), consumed with
+// --amqp-url's user.
+const RABBIT_QUEUE = arg('queue', 'sensorgrid.telegrams');
+const RABBIT_API = `http://127.0.0.1:15673/api/queues/%2F/${RABBIT_QUEUE}`;
+const rabbitAuth = { authorization: `Basic ${btoa('admin:admin')}` };
+async function queued(): Promise<number> {
+  const res = await fetch(RABBIT_API, { headers: rabbitAuth });
+  return ((await res.json()) as { messages?: number }).messages ?? 0;
+}
+async function purge() {
+  await fetch(`${RABBIT_API}/contents`, {
+    method: 'DELETE',
+    headers: rabbitAuth,
+  });
+}
 const admin = { 'x-admin-token': env.ADMIN_TOKEN };
 type Stats = Record<string, number>;
 
@@ -164,11 +187,49 @@ function backlogTelegram(k: number) {
   );
 }
 
+// Publish the backlog over MQTT, QoS 1, from 4 gateway connections; returns messages/s.
+async function publishBacklog(url: string, total: number): Promise<number> {
+  const pubs = await Promise.all(
+    [0, 1, 2, 3].map(
+      (g) =>
+        new Promise<ReturnType<typeof connect>>((r) => {
+          const c = connect(url, { clientId: `${run}-gw-${g}` });
+          c.once('connect', () => r(c));
+        }),
+    ),
+  );
+  const start = performance.now();
+  let next = 0;
+  await Promise.all(
+    pubs.map(async (c, g) => {
+      const inflight = new Set<Promise<unknown>>();
+      for (;;) {
+        const k = next++;
+        if (k >= total) break;
+        const p = c.publishAsync(
+          `gateways/gw-${g}/telegrams`,
+          JSON.stringify(backlogTelegram(k)),
+          { qos: 1 },
+        );
+        inflight.add(p);
+        void p.finally(() => inflight.delete(p));
+        if (inflight.size >= 2000) await Promise.race(inflight);
+      }
+      await Promise.all(inflight);
+    }),
+  );
+  const perSec = total / ((performance.now() - start) / 1000);
+  await Promise.all(pubs.map((c) => c.endAsync()));
+  return perSec;
+}
+
 async function drain() {
   const source = arg('source', 'kafka');
   const total = Number(arg('total', '200000'));
   const consumers = Number(arg('consumers', '1'));
   const publish = arg('publish', '0') === '1';
+  if (!['kafka', 'mqtt', 'amqp'].includes(source))
+    throw new Error(`unknown --source ${source}`);
   if (source === 'mqtt' && consumers !== 1)
     throw new Error('the MQTT drain has one persistent session: --consumers 1');
   const db = await setup();
@@ -214,6 +275,16 @@ async function drain() {
       KAFKA_INGEST_GROUP: `${run}-ingest`,
       KAFKA_CLIENT_ID: run,
     });
+  } else if (source === 'amqp') {
+    await purge();
+    fillPerSec = await publishBacklog(RABBIT_MQTT, total);
+    // Publisher confirms come once the quorum queue has the message, but check anyway.
+    while ((await queued()) < total) await sleep(200);
+    Object.assign(appEnv, {
+      INGEST_SOURCE: 'amqp',
+      AMQP_URL,
+      AMQP_QUEUE: RABBIT_QUEUE,
+    });
   } else {
     // A persistent session the broker queues for while the ingest is down (as bench/drain.ts).
     const clientId = `${run}-ingest`;
@@ -221,37 +292,7 @@ async function drain() {
     await new Promise((r) => prime.once('connect', r));
     await prime.subscribeAsync('gateways/+/telegrams', { qos: 1 });
     await prime.endAsync();
-    const pubs = await Promise.all(
-      [0, 1, 2, 3].map(
-        (g) =>
-          new Promise<ReturnType<typeof connect>>((r) => {
-            const c = connect(MQTT_URL, { clientId: `${run}-gw-${g}` });
-            c.once('connect', () => r(c));
-          }),
-      ),
-    );
-    const start = performance.now();
-    let next = 0;
-    await Promise.all(
-      pubs.map(async (c, g) => {
-        const inflight = new Set<Promise<unknown>>();
-        for (;;) {
-          const k = next++;
-          if (k >= total) break;
-          const p = c.publishAsync(
-            `gateways/gw-${g}/telegrams`,
-            JSON.stringify(backlogTelegram(k)),
-            { qos: 1 },
-          );
-          inflight.add(p);
-          void p.finally(() => inflight.delete(p));
-          if (inflight.size >= 2000) await Promise.race(inflight);
-        }
-        await Promise.all(inflight);
-      }),
-    );
-    fillPerSec = total / ((performance.now() - start) / 1000);
-    await Promise.all(pubs.map((c) => c.endAsync()));
+    fillPerSec = await publishBacklog(MQTT_URL, total);
     Object.assign(appEnv, { MQTT_URL: MQTT_URL, MQTT_CLIENT_ID: clientId });
   }
 
@@ -289,9 +330,10 @@ async function drain() {
   };
   await Promise.all(apps.map(stop));
   if (source === 'kafka') await deleteTopics([telegrams, readings]);
+  else if (source === 'amqp') await purge();
   // Remove the persistent session: left behind, the broker would queue every later
   // telegram for it (found the hard way: 3 GB in Mosquitto after a dozen runs).
-  else await wipeSession(`${run}-ingest`);
+  else if (source === 'mqtt') await wipeSession(`${run}-ingest`);
   await db.close();
   if (received !== total) throw new Error(`received ${received} of ${total}`);
   if (inDb !== total) throw new Error(`stored ${inDb} of ${total}`);
@@ -306,6 +348,9 @@ async function drain() {
       source === 'kafka'
         ? (process.env.KAFKA_IN_FLIGHT ?? 'default')
         : undefined,
+    prefetch:
+      source === 'amqp' ? (process.env.AMQP_PREFETCH ?? 'default') : undefined,
+    queue: source === 'amqp' ? RABBIT_QUEUE : undefined,
     fillPerSec: Math.round(fillPerSec),
     secs: +secs.toFixed(2),
     perSec: Math.round(total / secs),

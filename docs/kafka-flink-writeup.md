@@ -369,7 +369,7 @@ I built this with an AI coding agent (Claude Code) in one working session: I set
 
 ## 11. What I would do differently, and known limits
 
-- **Benchmark before choosing defaults.** The in-flight limit was a guess copied from the RabbitMQ path's prefetch (2 batches). The measurement showed it starved the batches. `AMQP_PREFETCH` has the same default and very probably the same problem; I haven't measured it yet.
+- **Benchmark before choosing defaults.** The in-flight limit was a guess copied from the RabbitMQ path's prefetch (2 batches). The measurement showed it starved the batches. `AMQP_PREFETCH` has the same default and, measured afterwards, the same problem: about 16,000 telegrams/s with it, 35,000 to 60,000 with 5 to 20 batches (README, "RabbitMQ ingest").
 - **A dead-letter topic.** A batch that can't be stored blocks its partition until it can. For MongoDB outages that's right (nothing is lost, it catches up); for a message that breaks the writer it isn't. A retry count per batch and a dead-letter topic would bound it.
 - **A schema registry.** The JSON shapes are kept in step by hand between TypeScript and Java, and the e2e test checks one side. Avro or Protobuf with a registry would make a mismatch fail at publish time.
 - **Scope limits.** One Kafka broker (replication factor 1; production needs three with `min.insync.replicas=2`), no auth or TLS on Kafka or Mosquitto, Flink checkpoints on a local volume (production: object storage), one TaskManager, no Prometheus metrics for consumer lag or Flink. The benchmarks ran on one machine with everything on it, MongoDB a single node.
