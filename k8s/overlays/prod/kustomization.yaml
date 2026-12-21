@@ -12,8 +12,9 @@ resources:
   - secrets/mongo-credentials.yaml
   - secrets/rabbitmq-definitions.yaml
 images:
-  # newTag is the commit the image was built from. CI's release job sets it after each
-  # green build of main (with a "deploy:" commit); to roll back, revert that commit.
+  # newTag is the commit the image was built from. CI's release job sets it (and newName,
+  # GHCR's name for this repo) after each green build of main, in a "deploy:" commit; to
+  # roll back, revert that commit.
   - name: sensorgrid
     newName: ghcr.io/dzulfikar08/sensorgrid
     newTag: 3ad14803a237a18ef086858c4c8e3dd389f8e273

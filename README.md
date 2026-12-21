@@ -1,6 +1,8 @@
-# sensorgrid
+# NestJS + MongoDB sensor lab
 
-A small multi-tenant sensor platform, built to learn **NestJS** and **MongoDB** and to measure where they hold up for sensor data and where they don't.
+A small multi-tenant IoT sensor platform, built to learn **NestJS** and **MongoDB** and to measure where they hold up for sensor data and where they don't: MQTT or RabbitMQ ingest, a MongoDB time-series collection, a tenant-scoped REST API, benchmarks, and a GitOps deploy to Kubernetes.
+
+The app itself is called **sensorgrid**: that's the name of its database, queues, Kubernetes namespaces and deployments below.
 
 Battery-free radio sensors (temperature, CO2 and humidity, occupancy, door contacts) send short telegrams. Gateways hear them and publish them over MQTT. sensorgrid decodes each telegram by its equipment profile, stores the readings in a MongoDB time-series collection, and serves them through a tenant-scoped REST API with OpenAPI docs.
 
@@ -209,7 +211,7 @@ SIM_MQTT_URL=mqtt://sensorgrid:sensorgrid@127.0.0.1:1888 bun run demo:sim 100 60
 
 ### Production: GitHub Actions, GHCR and Argo CD
 
-A deploy is a commit. On every push to `main` that passes CI, the `release` job builds the image for amd64 and arm64, pushes `ghcr.io/dzulfikar08/sensorgrid:<commit>` (with provenance and an SBOM), and commits that tag into `k8s/overlays/prod/kustomization.yaml` as `deploy: sensorgrid <sha>`. Argo CD watches `main` and applies the change (it polls every 3 minutes). To roll back, `git revert` the deploy commit. Because CI commits to `main`, `git pull --rebase` before you push.
+A deploy is a commit. On every push to `main` that passes CI, the `release` job builds the image for amd64 and arm64, pushes `ghcr.io/dzulfikar08/nestjs-mongodb-sensor-lab:<commit>` (with provenance and an SBOM), and commits that tag into `k8s/overlays/prod/kustomization.yaml` as `deploy: sensorgrid <sha>`. Argo CD watches `main` and applies the change (it polls every 3 minutes). To roll back, `git revert` the deploy commit. Because CI commits to `main`, `git pull --rebase` before you push.
 
 Argo CD keeps the cluster equal to git (`selfHeal`): a `kubectl edit` or `kubectl scale` in `sensorgrid` is undone within minutes. Change git instead.
 

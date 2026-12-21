@@ -149,7 +149,8 @@ jobs:
         env:
           SHA: ${{ github.sha }}
         run: |
-          yq -i '(.images[] | select(.name == "sensorgrid")).newTag = strenv(SHA)' k8s/overlays/prod/kustomization.yaml
+          # newName too, so the image follows the repo's name (GHCR names it after the repo).
+          yq -i '(.images[] | select(.name == "sensorgrid")) |= (.newName = strenv(IMAGE) | .newTag = strenv(SHA))' k8s/overlays/prod/kustomization.yaml
           git diff --quiet && { echo "already deployed"; exit 0; }
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'

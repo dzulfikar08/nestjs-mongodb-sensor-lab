@@ -9,7 +9,7 @@ metadata:
 spec:
   project: sensorgrid
   source:
-    repoURL: https://github.com/dzulfikar08/sensorgrid.git
+    repoURL: https://github.com/dzulfikar08/nestjs-mongodb-sensor-lab.git
     targetRevision: main
     path: k8s/overlays/prod
   destination: { server: https://kubernetes.default.svc, namespace: sensorgrid }

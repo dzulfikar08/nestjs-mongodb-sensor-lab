@@ -8,7 +8,7 @@ metadata:
 spec:
   project: platform
   source:
-    repoURL: https://github.com/dzulfikar08/sensorgrid.git
+    repoURL: https://github.com/dzulfikar08/nestjs-mongodb-sensor-lab.git
     targetRevision: main
     path: k8s/argocd/install
   destination: { server: https://kubernetes.default.svc, namespace: argocd }

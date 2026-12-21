@@ -7,7 +7,7 @@ metadata:
   namespace: argocd
 spec:
   description: Cluster components (Argo CD, Sealed Secrets)
-  sourceRepos: ['https://github.com/dzulfikar08/sensorgrid.git']
+  sourceRepos: ['https://github.com/dzulfikar08/nestjs-mongodb-sensor-lab.git']
   destinations:
     - { server: https://kubernetes.default.svc, namespace: argocd }
     - { server: https://kubernetes.default.svc, namespace: kube-system }
@@ -22,7 +22,7 @@ metadata:
   namespace: argocd
 spec:
   description: The sensorgrid app
-  sourceRepos: ['https://github.com/dzulfikar08/sensorgrid.git']
+  sourceRepos: ['https://github.com/dzulfikar08/nestjs-mongodb-sensor-lab.git']
   destinations:
     - { server: https://kubernetes.default.svc, namespace: sensorgrid }
   clusterResourceWhitelist:
