@@ -16,4 +16,4 @@ images:
   # green build of main (with a "deploy:" commit); to roll back, revert that commit.
   - name: sensorgrid
     newName: ghcr.io/dzulfikar08/sensorgrid
-    newTag: 3c5c1a4fb8bb6899d5b8e7a2b407282cd5fb72b9
+    newTag: 3ad14803a237a18ef086858c4c8e3dd389f8e273
