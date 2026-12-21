@@ -1,7 +1,8 @@
 // Creates a demo tenant and commissions a building's worth of sensors through
 // the REST API, then saves the API key and device list to .demo.json.
 // Usage: bun scripts/seed.ts [devices=40]
-// Talks to 127.0.0.1:$PORT from .env; SEED_API_URL overrides it (e.g. a kubectl port-forward).
+// Talks to 127.0.0.1:$PORT with ADMIN_TOKEN, both from .env. SEED_API_URL and
+// SEED_ADMIN_TOKEN override them (e.g. a kubectl port-forward to the prod namespace).
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const env = Object.fromEntries(
@@ -37,7 +38,7 @@ async function call<T>(
 const tenant = await call<{ id: string; apiKey: string }>(
   '/tenants',
   { name: 'Demo Offices' },
-  { 'x-admin-token': env.ADMIN_TOKEN },
+  { 'x-admin-token': process.env.SEED_ADMIN_TOKEN || env.ADMIN_TOKEN },
 );
 const devices: { eurid: string; eep: string }[] = [];
 const prefix = Math.floor(Math.random() * 0xffff);

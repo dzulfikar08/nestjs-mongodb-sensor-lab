@@ -232,6 +232,14 @@ Secrets are SealedSecrets in `k8s/overlays/prod/secrets/`: encrypted with the cl
 kubectl --context kiri -n sensorgrid get secret sensorgrid-env -o jsonpath='{.data.ADMIN_TOKEN}' | base64 -d
 ```
 
+For example, to seed production through a port-forward (`kubectl --context kiri -n sensorgrid port-forward svc/sensorgrid-api 3002:3000`):
+
+```bash
+SEED_API_URL=http://127.0.0.1:3002 \
+SEED_ADMIN_TOKEN=$(kubectl --context kiri -n sensorgrid get secret sensorgrid-env -o jsonpath='{.data.ADMIN_TOKEN}' | base64 -d) \
+bun run demo:seed
+```
+
 To change a secret, make a plain Secret with `--dry-run=client -o yaml`, pipe it through `kubeseal --context kiri --format yaml --namespace sensorgrid`, commit the output, then restart the pods that read it (Secrets aren't hashed into the pod spec, so a change doesn't roll them). MongoDB's passwords are set when its volume is first created; changing them later also needs `db.changeUserPassword` in MongoDB.
 
 Back up the controller's private key, outside git: without it a rebuilt cluster can't decrypt anything in `secrets/`.
