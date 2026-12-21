@@ -1,4 +1,4 @@
-# Production, deployed by Argo CD from main (k8s/argocd/apps/sensorgrid.yaml). Don't
+# Production, deployed by Argo CD from the deploy branch (k8s/argocd/apps/sensorgrid.yaml). Don't
 # kubectl apply this by hand: Argo CD would undo or fight the change.
 # Secrets are SealedSecrets: encrypted for this cluster's Sealed Secrets controller,
 # safe to commit. To change one, see README ("Production").
@@ -17,15 +17,16 @@ resources:
 patches:
   # RabbitMQ reads its definitions only at start, and a sealed Secret's name has no
   # content hash. Bump this when you reseal rabbitmq-definitions; Argo CD then rolls the pod.
-  - target: {kind: StatefulSet, name: rabbitmq}
+  - target: { kind: StatefulSet, name: rabbitmq }
     patch: |-
       - op: add
         path: /spec/template/metadata/annotations
         value: { sensorgrid/definitions-revision: '2' }
 images:
-  # newTag is the commit the image was built from. CI's release job sets it (and newName,
-  # GHCR's name for this repo) after each green build of main, in a "deploy:" commit; to
-  # roll back, revert that commit.
+  # newTag is the commit the image was built from. CI's release job sets it (and newName and
+  # the digest) on the deploy branch after each green build of main. On main these values
+  # are only the last ones committed here and lag behind: `git show origin/deploy:<this
+  # file>` shows what runs.
   - name: sensorgrid
     newName: ghcr.io/dzulfikar08/nestjs-mongodb-sensor-lab
     newTag: d01cdf404faaa76e6d5f7780a7cb1a073164363a

@@ -1,5 +1,6 @@
-# Production: whatever k8s/overlays/prod says on main. CI changes the image tag there
-# after each green build of main, so a deploy is a commit and a rollback is a revert.
+# Production: whatever k8s/overlays/prod says on the deploy branch. CI moves that branch
+# after each green build of main (with the new image set), so only tested commits reach
+# the cluster, a deploy is a commit, and a rollback is a revert on main.
 # selfHeal undoes hand edits (kubectl edit/scale) within minutes; change git instead.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -10,7 +11,7 @@ spec:
   project: sensorgrid
   source:
     repoURL: https://github.com/dzulfikar08/nestjs-mongodb-sensor-lab.git
-    targetRevision: main
+    targetRevision: deploy
     path: k8s/overlays/prod
   destination: { server: https://kubernetes.default.svc, namespace: sensorgrid }
   syncPolicy:

@@ -117,9 +117,11 @@ jobs:
           done
 
   # Main only, after every check passed: build the image for amd64 and arm64 (Kiri's k3s
-  # is arm64), push it to GHCR tagged with the commit, then point k8s/overlays/prod at it
-  # in a "deploy:" commit. Argo CD deploys that commit. Pushes made with GITHUB_TOKEN don't
-  # start workflows, so the deploy commit doesn't loop back into CI.
+  # is arm64), push it to GHCR tagged with the commit, sign it, then move the `deploy`
+  # branch to this commit with k8s/overlays/prod pointing at the new image. Argo CD tracks
+  # `deploy`, not `main`, so nothing reaches the cluster before CI has passed on it:
+  # manifests included. Pushes made with GITHUB_TOKEN don't start workflows, so the deploy
+  # commit doesn't loop back into CI.
   release:
     name: Release image and deploy commit
     needs: [check, security, k8s]
@@ -135,7 +137,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          ref: main # the deploy commit goes on top of the newest main
+          fetch-depth: 0 # the deploy step checks ancestry against the deploy branch
       # The final stage's apk upgrade runs on the target platform: arm64 needs emulation.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with: { platforms: arm64 }
@@ -167,7 +169,11 @@ jobs:
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
-      - name: Deploy commit (k8s/overlays/prod uses the new image)
+      # The deploy commit is a merge: first parent the previous deploy, second parent the
+      # commit CI just tested, tree = that commit with the new image. So `deploy` only moves
+      # forward, `git log --first-parent deploy` lists the deploys, and untested commits
+      # pushed to main meanwhile never ride along.
+      - name: Deploy commit on the deploy branch (k8s/overlays/prod uses the new image)
         env:
           SHA: ${{ github.sha }}
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -175,10 +181,24 @@ jobs:
           # newName too, so the image follows the repo's name (GHCR names it after the repo).
           # The digest pins the exact image that was scanned and signed; the tag is for people.
           yq -i '(.images[] | select(.name == "sensorgrid")) |= (.newName = strenv(IMAGE) | .newTag = strenv(SHA) | .digest = strenv(DIGEST))' k8s/overlays/prod/kustomization.yaml
-          git diff --quiet && { echo "already deployed"; exit 0; }
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -am "deploy: sensorgrid ${SHA::7}"
-          # main may have moved while this ran; the deploy commit only touches one line.
-          for i in 1 2 3; do git pull --rebase origin main && git push origin HEAD:main && exit 0; sleep 5; done
-          exit 1
+          git add k8s/overlays/prod/kustomization.yaml
+          tree=$(git write-tree)
+          msg="deploy: sensorgrid ${SHA::7}"
+          if git fetch origin deploy; then
+            prev=$(git rev-parse FETCH_HEAD)
+            # The main commit the current deploy was built from (second parent; the first
+            # deploy has only one). A run that finishes late must not roll production back.
+            deployed=$(git rev-parse -q --verify "$prev^2" || git rev-parse "$prev^")
+            if ! git merge-base --is-ancestor "$deployed" "$SHA"; then
+              echo "deploy already has a newer commit ($deployed), skipping"; exit 0
+            fi
+            [ "$tree" = "$(git rev-parse "$prev^{tree}")" ] && { echo "already deployed"; exit 0; }
+            commit=$(git commit-tree "$tree" -p "$prev" -p "$SHA" -m "$msg")
+          else
+            commit=$(git commit-tree "$tree" -p "$SHA" -m "$msg")
+          fi
+          # Not forced: if deploy moved meanwhile the push fails and the run can be re-run.
+          git push origin "${commit}:refs/heads/deploy"
+          echo "deployed $commit" >> "$GITHUB_STEP_SUMMARY"

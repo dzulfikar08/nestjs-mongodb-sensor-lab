@@ -1,4 +1,5 @@
-# Argo CD manages its own install (k8s/argocd/install). No prune: a mistake in that
+# Argo CD manages its own install (k8s/argocd/install), from the deploy branch like the
+# other apps (CI moves it after main passes). No prune: a mistake in that
 # directory should not be able to delete Argo CD.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -9,7 +10,7 @@ spec:
   project: platform
   source:
     repoURL: https://github.com/dzulfikar08/nestjs-mongodb-sensor-lab.git
-    targetRevision: main
+    targetRevision: deploy
     path: k8s/argocd/install
   destination: { server: https://kubernetes.default.svc, namespace: argocd }
   syncPolicy:
