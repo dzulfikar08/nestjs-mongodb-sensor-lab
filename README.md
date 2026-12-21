@@ -282,7 +282,7 @@ What a deployment gets, beyond the app's own checks (tenant isolation, validatio
 - **Pods.** Every namespace enforces Pod Security "restricted": every container runs as a non-root user with no Linux capabilities, no privilege escalation and the runtime's seccomp profile; the app's root filesystem is read-only. No pod gets a service account token, except Flink's in `sensorgrid-kafka`, whose role can only manage ConfigMaps in that namespace (Kubernetes HA).
 - **Network.** Default deny in both directions. Every pod may resolve names; beyond that the API reaches only MongoDB, ingest pods only MongoDB and RabbitMQ's AMQP port, the backup job only MongoDB. Nothing can call out to the internet or the Kubernetes API. Coming in: the API on 3000 and MQTT on 1883 from anywhere, MongoDB only from the app and the backup job, AMQP only from ingest pods. Checked from the pods: allowed connections open; the rest, including `1.1.1.1:443` and `kubernetes.default`, are refused.
 - **Data stores.** MongoDB with auth; the app's user has `readWrite` on its own database only. RabbitMQ users split by role (see "RabbitMQ ingest"), no anonymous logins. Production passwords are random and sealed.
-- **Supply chain.** Base images pinned by digest. CI scans the image with Grype and fails on high or critical vulnerabilities that have a fix, runs `bun audit` and a gitleaks scan of the whole history, and pins every action to a commit SHA. The release is signed with cosign (keyless, GitHub's OIDC identity) and the deploy commit pins the image by digest; Argo CD only deploys commits that passed CI, so production runs exactly the image that was scanned and signed. Dependabot opens weekly update PRs for Bun packages, actions and the base image.
+- **Supply chain.** Base images pinned by digest. CI scans the image with Grype and fails on high or critical vulnerabilities that have a fix, runs `bun audit` and a gitleaks scan of the whole history, and pins every action to a commit SHA. The release is signed with cosign (keyless, GitHub's OIDC identity) and the deploy commit pins the image by digest; Argo CD only deploys commits that passed CI, so production runs exactly the image that was scanned and signed. Dependabot opens weekly update PRs (see "Dependency updates").
 
 Checking an image's signature:
 
@@ -378,6 +378,19 @@ Back up the controller's private key, outside git: without it a rebuilt cluster 
 ```bash
 kubectl --context kiri -n kube-system get secret -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml > sealed-secrets-key.yaml
 ```
+
+### Dependency updates
+
+Dependabot (`.github/dependabot.yml`) opens one grouped PR a week per ecosystem: Bun packages, GitHub Actions (pinned by SHA, so it bumps the SHA and the version comment), the app's base image, and the Flink job's other Maven dependencies and build image. Each PR runs the full CI. Merging one to `main` deploys it like any other commit, once CI passes on `main` too.
+
+PR CI doesn't run the release job, so an update that only affects releasing (`actions/checkout`'s stored credentials, the build or signing actions) is first exercised by the release run after the merge. If that fails, `deploy` doesn't move and production keeps the image it has.
+
+Left out on purpose, and upgraded by hand:
+
+- **Flink, its Kafka connector and the Flink image move together.** The connector is built per Flink version (`5.1.0-2.3` is for Flink 2.3), and the jar has to run on the Flink it was compiled against. Dependabot bumped `flink.version` alone (PR #3) and would have built a 2.4 job for a 2.3 image. To upgrade: `flink.version` and `flink.kafka.version` in `flink/pom.xml`, `FLINK_IMAGE` in `flink/Dockerfile`, then `mvn verify` and a run against Kafka (`docker compose --profile kafka up -d --build`). Keep the operator `uid`s, so a savepoint still restores.
+- **JUnit stays on the version `flink-test-utils` brings** (5.11.x). Its vintage engine has to match JUnit's platform, and JUnit 6 fails the tests with "conflicting versions".
+
+Major versions that did go through Dependabot, with what was checked: `actions/checkout` 5 to 7 (credentials now in a separate file; v7 refuses fork checkouts in `pull_request_target`, unused here), TypeScript 6 to 7 and `@types/node` 24 to 26 (lint, type check, tests, build). `@types/node` is ahead of the Node 24 the benchmarks need, so a Node 26-only API would type-check; the app itself runs on Bun.
 
 ### Checks
 
