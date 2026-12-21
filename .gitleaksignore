@@ -4,3 +4,5 @@ f1f2be125f420da40c8ea15060d5c0f496384c2f:README.md:curl-auth-header:72
 6f2d2fff6484cc19d55f473807c116ca209abcd8:infra/rabbitmq/definitions.json:generic-api-key:6
 # README example: the same lab user in a curl -u against the local management API.
 8e132cff72354dc1650174de74126943f0d53a6c:README.md:curl-auth-user:150
+# README example (Kafka section): $KEY is a shell variable, not a key.
+4171f24ddfe236868a1a8f57b0cf22d1b0a69ef1:README.md:curl-auth-header:302
