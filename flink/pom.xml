@@ -15,11 +15,11 @@
     <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <!-- Keep in step with the image in flink/Dockerfile. -->
-    <flink.version>2.3.1</flink.version>
+    <flink.version>2.4.0</flink.version>
     <flink.kafka.version>5.1.0-2.3</flink.kafka.version>
     <jackson.version>2.23.1</jackson.version>
     <!-- What flink-test-utils brings (vintage engine): the JUnit jars must match. -->
-    <junit.version>5.11.4</junit.version>
+    <junit.version>6.1.3</junit.version>
     <assertj.version>3.27.7</assertj.version>
   </properties>
 
