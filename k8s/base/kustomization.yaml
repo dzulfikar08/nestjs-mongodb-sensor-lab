@@ -1,0 +1,22 @@
+# sensorgrid's workloads, shared by both overlays. No namespace and no Secrets here:
+#   overlays/dev   namespace sensorgrid-dev, plain dev secrets, deployed by Skaffold
+#   overlays/prod  namespace sensorgrid, sealed secrets and a GHCR image, deployed by Argo CD
+# The Secrets each overlay must provide: sensorgrid-env (ADMIN_TOKEN, MONGODB_URI,
+# AMQP_URL), mongo-credentials (ROOT_USERNAME, ROOT_PASSWORD, APP_PASSWORD) and
+# rabbitmq-definitions (definitions.json).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs: { app.kubernetes.io/part-of: sensorgrid }
+resources:
+  - mongo.yaml
+  - rabbitmq.yaml
+  - api.yaml
+  - ingest.yaml
+  - ingest-hpa.yaml
+  - pdb.yaml
+  - network-policy.yaml
+  - ../../infra/rabbitmq # rabbitmq-config
+configMapGenerator:
+  - name: mongo-init
+    files: [mongo-init.js]

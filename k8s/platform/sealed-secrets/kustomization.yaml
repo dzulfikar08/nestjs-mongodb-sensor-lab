@@ -1,0 +1,8 @@
+# The Sealed Secrets controller (kube-system), from its pinned release. Argo CD keeps it
+# installed (k8s/argocd/apps/sealed-secrets.yaml). It holds the private key that decrypts
+# k8s/overlays/prod/secrets/: back that key up (README, "Production"), or a rebuilt
+# cluster can't read the committed secrets.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/controller.yaml

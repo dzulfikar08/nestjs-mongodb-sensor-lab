@@ -2,9 +2,14 @@
 #   docker build -t sensorgrid:dev .
 # Not a single binary: `bun build --compile` bundles Mongoose too, and it then fails at
 # runtime (a readonly property error), so the image ships dist/ plus node_modules.
+#
+# Multi-arch (CI builds linux/amd64 and linux/arm64; Kiri's k3s node is arm64): every RUN
+# happens on the build machine's own platform ($BUILDPLATFORM), which works because the
+# output is plain JavaScript (no native modules in the runtime dependencies). The final
+# stage only copies, so no emulation is needed for the other architecture.
 ARG BUN_IMAGE=oven/bun:1.5-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645
 
-FROM ${BUN_IMAGE} AS build
+FROM --platform=$BUILDPLATFORM ${BUN_IMAGE} AS build
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml ./
 RUN bun install --frozen-lockfile
@@ -12,12 +17,17 @@ COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 RUN bun run build
 
+# Runtime dependencies only: the bundle keeps packages external (see "build" in package.json).
+FROM --platform=$BUILDPLATFORM ${BUN_IMAGE} AS deps
+WORKDIR /app
+COPY package.json bun.lock bunfig.toml ./
+RUN bun install --frozen-lockfile --production
+
 FROM ${BUN_IMAGE}
 WORKDIR /app
 ENV NODE_ENV=production
-COPY package.json bun.lock bunfig.toml ./
-# Runtime dependencies only: the bundle keeps packages external (see "build" in package.json).
-RUN bun install --frozen-lockfile --production && rm -rf /root/.bun/install/cache
+COPY package.json ./
+COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 # The image's bun user, by number: Kubernetes can only enforce runAsNonRoot on a numeric UID.
 USER 1000:1000

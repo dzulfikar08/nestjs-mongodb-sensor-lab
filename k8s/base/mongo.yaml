@@ -1,0 +1,78 @@
+# One MongoDB node with auth, data on a PersistentVolume (k3s's local-path provisioner).
+# On first start (empty volume) the image creates the root user, then mongo-init.js
+# creates the app's user with readWrite on the sensorgrid database only. Both passwords
+# come from the mongo-credentials Secret (dev: generated in overlays/dev; prod: sealed).
+# Changing them later means changing them in MongoDB too: the init runs only once.
+# Still a single node: a real deployment wants a replica set (or Atlas), TLS and backups.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongo
+spec:
+  clusterIP: None # headless: gives the pod the stable name mongo-0.mongo
+  selector: { app: mongo }
+  ports:
+    - { name: mongo, port: 27017 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mongo
+spec:
+  serviceName: mongo
+  replicas: 1
+  selector:
+    matchLabels: { app: mongo }
+  template:
+    metadata:
+      labels: { app: mongo }
+    spec:
+      containers:
+        - name: mongo
+          image: mongo:8.3.18@sha256:34be06c7f5c32c92e765027e9a06b6dd7765906e724a809e3e988155695bf236
+          securityContext:
+            allowPrivilegeEscalation: false
+          # Small cache: WiredTiger otherwise takes half of the memory it sees.
+          args: ['--wiredTigerCacheSizeGB', '0.25']
+          env:
+            - { name: MONGO_INITDB_DATABASE, value: sensorgrid }
+            - name: MONGO_INITDB_ROOT_USERNAME
+              valueFrom:
+                {
+                  secretKeyRef: { name: mongo-credentials, key: ROOT_USERNAME },
+                }
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom:
+                {
+                  secretKeyRef: { name: mongo-credentials, key: ROOT_PASSWORD },
+                }
+            - name: MONGO_APP_PASSWORD
+              valueFrom:
+                { secretKeyRef: { name: mongo-credentials, key: APP_PASSWORD } }
+          ports:
+            - { name: mongo, containerPort: 27017 }
+          resources:
+            requests: { cpu: 100m, memory: 384Mi }
+            limits: { memory: 1Gi }
+          readinessProbe:
+            exec:
+              command: [mongosh, --quiet, --eval, 'db.adminCommand("ping")']
+            periodSeconds: 10
+            timeoutSeconds: 5
+          volumeMounts:
+            - { name: data, mountPath: /data/db }
+            - {
+                name: init,
+                mountPath: /docker-entrypoint-initdb.d,
+                readOnly: true,
+              }
+      volumes:
+        - name: init
+          configMap: { name: mongo-init }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: { storage: 2Gi }

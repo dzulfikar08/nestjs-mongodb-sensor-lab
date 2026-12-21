@@ -1,0 +1,19 @@
+# Production, deployed by Argo CD from main (k8s/argocd/apps/sensorgrid.yaml). Don't
+# kubectl apply this by hand: Argo CD would undo or fight the change.
+# Secrets are SealedSecrets: encrypted for this cluster's Sealed Secrets controller,
+# safe to commit. To change one, see README ("Production").
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sensorgrid
+resources:
+  - namespace.yaml
+  - ../../base
+  - secrets/sensorgrid-env.yaml
+  - secrets/mongo-credentials.yaml
+  - secrets/rabbitmq-definitions.yaml
+images:
+  # newTag is the commit the image was built from. CI's release job sets it after each
+  # green build of main (with a "deploy:" commit); to roll back, revert that commit.
+  - name: sensorgrid
+    newName: ghcr.io/dzulfikar08/sensorgrid
+    newTag: set-by-ci

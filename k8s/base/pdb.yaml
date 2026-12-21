@@ -1,0 +1,19 @@
+# Voluntary disruptions (node drain, cluster upgrade) keep one pod of each serving.
+# Not for mongo and rabbitmq: with one replica a PDB would block every drain.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: sensorgrid-api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: sensorgrid-api }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: sensorgrid-ingest
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: sensorgrid-ingest }

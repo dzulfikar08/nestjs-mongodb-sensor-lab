@@ -1,11 +1,9 @@
-# The same RabbitMQ files docker-compose mounts, packaged for k8s/ (which includes this
-# directory), so there is one copy of each. definitions.json holds the user's password
-# hash, so it goes in a Secret.
+# The RabbitMQ config docker-compose mounts, packaged for k8s/base (which includes this
+# directory), so there is one copy. definitions.json (it holds the user's password hash)
+# is a Secret instead: generated for dev by ../kustomization.yaml, sealed for prod in
+# k8s/overlays/prod/secrets/.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 configMapGenerator:
   - name: rabbitmq-config
     files: [enabled_plugins, rabbitmq.conf]
-secretGenerator:
-  - name: rabbitmq-definitions
-    files: [definitions.json]

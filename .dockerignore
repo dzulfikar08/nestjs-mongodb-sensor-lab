@@ -16,3 +16,4 @@ infra
 scripts
 test
 *.md
+skaffold.yaml

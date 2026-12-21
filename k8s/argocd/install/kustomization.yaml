@@ -1,0 +1,10 @@
+# Argo CD itself, pinned. Bootstrap once by hand (README, "Production"):
+#   kubectl --context kiri create namespace argocd
+#   kubectl --context kiri apply -k k8s/argocd/install --server-side
+# After that Argo CD manages its own install from this directory
+# (k8s/argocd/apps/argocd.yaml): to upgrade, change the version here and push.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: argocd
+resources:
+  - https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/manifests/install.yaml

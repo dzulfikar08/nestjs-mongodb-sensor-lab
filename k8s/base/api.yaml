@@ -1,39 +1,35 @@
-# Ingest workers: competing consumers on the RabbitMQ queue (INGEST_SOURCE=amqp). Each
-# telegram is acked only after its batch is stored, so a pod that dies hands its unacked
-# telegrams back to the queue and another pod stores them.
-# INGEST_DEDUPE=key: one device's copies (several gateways, redeliveries) land on
-# different pods, so per-pod memory dedupe can't see them; a unique key in MongoDB can.
-# They serve HTTP too (probes, /ingest/stats per pod), but no Service points at them.
+# The REST API: HTTP only. INGEST_SOURCE is left at mqtt with no MQTT_URL, which is
+# "API only" (the same as the e2e tests), so these pods never consume telegrams.
+apiVersion: v1
+kind: Service
+metadata:
+  name: sensorgrid-api
+spec:
+  selector: { app: sensorgrid-api }
+  ports:
+    - { name: http, port: 3000, targetPort: http }
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: sensorgrid-ingest
+  name: sensorgrid-api
 spec:
-  # No replicas here: the HPA (ingest-hpa.yaml, 2 to 4) owns the count, and a value here
-  # would reset it on every apply.
+  replicas: 2
   selector:
-    matchLabels: { app: sensorgrid-ingest }
+    matchLabels: { app: sensorgrid-api }
   template:
     metadata:
-      labels: { app: sensorgrid-ingest }
+      labels: { app: sensorgrid-api }
     spec:
-      # SIGTERM runs Nest's shutdown hooks: stop consuming, write the last batch (at most
-      # INGEST_FLUSH_MS old), ack it, close. Seconds, not 30; the rest is margin.
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
       containers:
-        - name: ingest
+        - name: api
           image: sensorgrid
-          imagePullPolicy: Never
           ports:
             - { name: http, containerPort: 3000 }
           env:
-            - { name: INGEST_SOURCE, value: amqp }
-            - { name: INGEST_DEDUPE, value: key }
-            - name: AMQP_URL
-              valueFrom:
-                { secretKeyRef: { name: sensorgrid-env, key: AMQP_URL } }
             - name: ADMIN_TOKEN
               valueFrom:
                 { secretKeyRef: { name: sensorgrid-env, key: ADMIN_TOKEN } }
@@ -41,8 +37,10 @@ spec:
               valueFrom:
                 { secretKeyRef: { name: sensorgrid-env, key: MONGODB_URI } }
           resources:
-            requests: { cpu: 100m, memory: 192Mi }
+            requests: { cpu: 50m, memory: 128Mi }
             limits: { memory: 512Mi }
+          # Startup builds the indexes (waitForModelInit) and needs MongoDB: give it a
+          # minute before liveness counts.
           startupProbe:
             httpGet: { path: /ready, port: http }
             periodSeconds: 2
@@ -53,6 +51,9 @@ spec:
           readinessProbe:
             httpGet: { path: /ready, port: http }
             periodSeconds: 5
+          lifecycle:
+            # Keep serving while the Service drops this pod from its endpoints.
+            preStop: { sleep: { seconds: 3 } }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

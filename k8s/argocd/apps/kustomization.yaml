@@ -1,0 +1,9 @@
+# What Argo CD deploys. Apply once after installing Argo CD:
+#   kubectl --context kiri apply -k k8s/argocd/apps
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - projects.yaml
+  - argocd.yaml
+  - sealed-secrets.yaml
+  - sensorgrid.yaml

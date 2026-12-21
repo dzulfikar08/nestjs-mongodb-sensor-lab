@@ -1,0 +1,50 @@
+# Ingress is denied by default; each workload lists who may reach it. k3s enforces
+# NetworkPolicy with its built-in kube-router controller. kubectl port-forward and the
+# kubelet's probes are not affected. Egress is left open (DNS, MongoDB, RabbitMQ).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# The API is what an Ingress or load balancer would expose.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sensorgrid-api
+spec:
+  podSelector:
+    matchLabels: { app: sensorgrid-api }
+  ingress:
+    - ports: [{ port: 3000 }]
+---
+# Only the app's pods talk to MongoDB.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mongo
+spec:
+  podSelector:
+    matchLabels: { app: mongo }
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app: sensorgrid-api } }
+        - podSelector: { matchLabels: { app: sensorgrid-ingest } }
+      ports: [{ port: 27017 }]
+---
+# Gateways publish MQTT from outside the namespace; only ingest pods consume over AMQP.
+# The management UI (15672) is reachable through port-forward only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rabbitmq
+spec:
+  podSelector:
+    matchLabels: { app: rabbitmq }
+  ingress:
+    - ports: [{ port: 1883 }]
+    - from:
+        - podSelector: { matchLabels: { app: sensorgrid-ingest } }
+      ports: [{ port: 5672 }]

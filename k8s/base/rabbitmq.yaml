@@ -1,7 +1,8 @@
 # One RabbitMQ node with the MQTT plugin: gateways publish MQTT to :1883, the ingest pods
 # consume the quorum queue sensorgrid.telegrams over AMQP (:5672). Config, plugins and
-# definitions come from infra/rabbitmq/ (see its kustomization.yaml).
-# Dev only: one node (a quorum queue wants three), no TLS.
+# definitions come from infra/rabbitmq/ (see its kustomization.yaml); the definitions,
+# which hold the user's password hash, from the rabbitmq-definitions Secret.
+# Still a single node (a quorum queue wants three) and no TLS.
 apiVersion: v1
 kind: Service
 metadata:

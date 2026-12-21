@@ -1,0 +1,32 @@
+# The dev environment on Kiri's k3s, deployed by Skaffold (skaffold.yaml at the repo
+# root): `skaffold dev` rebuilds the image on every save and redeploys here.
+# Plain secrets on purpose: the same lab values as .env.example and docker-compose.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sensorgrid-dev
+resources:
+  - namespace.yaml
+  - ../../base
+  - ../../../infra # rabbitmq-definitions (user sensorgrid / sensorgrid)
+secretGenerator:
+  - name: sensorgrid-env
+    literals:
+      - ADMIN_TOKEN=change-me
+      - MONGODB_URI=mongodb://sensorgrid:sensorgrid@mongo-0.mongo:27017/sensorgrid
+      - AMQP_URL=amqp://sensorgrid:sensorgrid@rabbitmq:5672
+  - name: mongo-credentials
+    literals:
+      - ROOT_USERNAME=root
+      - ROOT_PASSWORD=root
+      - APP_PASSWORD=sensorgrid
+patches:
+  # One of each is enough to try a change.
+  - target: { kind: Deployment, name: sensorgrid-api }
+    patch: |-
+      - { op: replace, path: /spec/replicas, value: 1 }
+  - target: { kind: HorizontalPodAutoscaler, name: sensorgrid-ingest }
+    patch: |-
+      - { op: replace, path: /spec/minReplicas, value: 1 }
+  - target: { kind: PodDisruptionBudget }
+    patch: |-
+      - { op: replace, path: /spec/minAvailable, value: 0 }

@@ -17,8 +17,7 @@
     "infra:up": "docker compose up -d",
     "infra:down": "docker compose down",
     "demo:seed": "bun scripts/seed.ts",
-    "demo:sim": "bun scripts/simulate.ts",
-    "k8s:image": "docker build -t sensorgrid:dev . && docker save sensorgrid:dev | docker exec -i kiri-k8s ctr -n k8s.io images import -"
+    "demo:sim": "bun scripts/simulate.ts"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.1",

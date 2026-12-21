@@ -1,0 +1,46 @@
+# The dev loop on Kiri's k3s: `skaffold dev` builds the image, loads it into k3s, deploys
+# k8s/overlays/dev to the sensorgrid-dev namespace and port-forwards, then rebuilds and
+# redeploys on every save. `skaffold run` does it once; `skaffold delete` removes it.
+# Production is not deployed from here: Argo CD deploys main (see k8s/argocd/).
+apiVersion: skaffold/v4beta14
+kind: Config
+metadata:
+  name: sensorgrid
+build:
+  # Kiri's k3s has its own containerd and no registry, so the image is built with
+  # Docker and imported (scripts/k8s-dev-image.sh), never pushed.
+  local:
+    push: false
+  # Tag = hash of the build inputs: each change gets a new tag, so pods always run
+  # what was just built (no imagePullPolicy tricks, no rollout restart).
+  tagPolicy:
+    inputDigest: {}
+  artifacts:
+    - image: sensorgrid
+      custom:
+        buildCommand: ./scripts/k8s-dev-image.sh
+        dependencies:
+          dockerfile:
+            path: Dockerfile
+manifests:
+  kustomize:
+    paths: [k8s/overlays/dev]
+deploy:
+  kubeContext: kiri
+  kubectl: {}
+  statusCheckDeadlineSeconds: 180
+portForward:
+  - {
+      resourceType: service,
+      resourceName: sensorgrid-api,
+      namespace: sensorgrid-dev,
+      port: 3000,
+      localPort: 3003,
+    }
+  - {
+      resourceType: service,
+      resourceName: rabbitmq,
+      namespace: sensorgrid-dev,
+      port: 1883,
+      localPort: 1888,
+    }

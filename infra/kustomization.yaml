@@ -1,0 +1,8 @@
+# Dev-only Secret for k8s/overlays/dev: the RabbitMQ definitions docker-compose uses
+# (user sensorgrid / sensorgrid). Here rather than in rabbitmq/ because k8s/base includes
+# rabbitmq/ for its config and must not get this. Prod has its own, sealed.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+secretGenerator:
+  - name: rabbitmq-definitions
+    files: [rabbitmq/definitions.json]

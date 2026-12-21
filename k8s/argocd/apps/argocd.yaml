@@ -1,0 +1,17 @@
+# Argo CD manages its own install (k8s/argocd/install). No prune: a mistake in that
+# directory should not be able to delete Argo CD.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argocd
+  namespace: argocd
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/dzulfikar08/sensorgrid.git
+    targetRevision: main
+    path: k8s/argocd/install
+  destination: { server: https://kubernetes.default.svc, namespace: argocd }
+  syncPolicy:
+    automated: { prune: false, selfHeal: true }
+    syncOptions: [ServerSideApply=true] # the CRDs are too big for client-side apply

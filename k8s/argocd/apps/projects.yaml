@@ -1,0 +1,29 @@
+# Two projects, so the app's Application can only touch its own namespace.
+# platform: cluster-wide components (Argo CD, Sealed Secrets) that need CRDs and RBAC.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+spec:
+  description: Cluster components (Argo CD, Sealed Secrets)
+  sourceRepos: ['https://github.com/dzulfikar08/sensorgrid.git']
+  destinations:
+    - { server: https://kubernetes.default.svc, namespace: argocd }
+    - { server: https://kubernetes.default.svc, namespace: kube-system }
+  clusterResourceWhitelist:
+    - { group: '*', kind: '*' }
+---
+# sensorgrid: namespaced resources in the sensorgrid namespace, plus that Namespace.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: sensorgrid
+  namespace: argocd
+spec:
+  description: The sensorgrid app
+  sourceRepos: ['https://github.com/dzulfikar08/sensorgrid.git']
+  destinations:
+    - { server: https://kubernetes.default.svc, namespace: sensorgrid }
+  clusterResourceWhitelist:
+    - { group: '', kind: Namespace }
