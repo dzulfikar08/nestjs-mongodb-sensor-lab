@@ -194,7 +194,7 @@ The costs: one more broker to run and watch, and a hop per telegram. A quorum qu
 
 ## Kafka and Flink (`INGEST_SOURCE=kafka`)
 
-A third path, shaped like a larger IoT platform's: MQTT at the edge, Kafka as the log in the middle, Flink for stream processing.
+A third path, shaped like a larger IoT platform's: MQTT at the edge, Kafka as the log in the middle, Flink for stream processing. It runs locally (`docker compose --profile kafka`) and in its own namespace on Kiri's k3s (`sensorgrid-kafka`). Production and the `sensorgrid-dev` namespace stay on RabbitMQ, and the default `mqtt` path that `bench/` measured is unchanged.
 
 ```
 gateway ──MQTT──▶ Mosquitto ──$share/kafka-bridge──▶ MQTT-to-Kafka bridge (src/bridge.ts, 2 replicas)
@@ -207,45 +207,178 @@ gateway ──MQTT──▶ Mosquitto ──$share/kafka-bridge──▶ MQTT-to
                                                        │  and, before the offsets are committed:
                                                        ▼
                                       topic sensorgrid.readings (decoded, keyed by device)
-                                                       │
-                       Flink job (flink/): drop repeats ─┬─▶ 5-min room stats ──▶ sensorgrid.room-stats
-                                                         └─▶ door open too long ─▶ sensorgrid.alerts
+                                                       │  consumer group sensorgrid-flink
+                       Flink job (flink/): drop repeats ─┬─▶ room stats per window ──▶ sensorgrid.room-stats
+                                                         └─▶ door open too long ────▶ sensorgrid.alerts
                                                        │  consumer group sensorgrid-results
                                                        ▼
             StreamResultsConsumer ──▶ MongoDB room_stats, alerts ──▶ GET /rooms/stats, GET /alerts
 ```
 
-Kafka has no MQTT listener, so a bridge forwards each telegram as it is. It's about 100 lines (`src/bridge/mqtt-kafka-bridge.ts`), written to show the ack chain; production would use a Kafka Connect MQTT source or the broker's own Kafka integration (EMQX, HiveMQ).
+### Components
 
-**No step acknowledges before the next one has the telegram.** The bridge holds each MQTT ack until Kafka (`acks=all`, idempotent producer) has the telegram; a failed send drops the MQTT connection, and the persistent session gets the unacked ones again. Kafka has no per-message ack, only a committed offset per partition ("everything before this is done"), and telegrams finish out of order (a dropped one at once, a stored one when its batch is written). So the consumer commits each partition only up to the last offset below which every telegram is stored **and** published to `sensorgrid.readings` (`ConsumeLoop` in `src/common/kafka.ts`, on the client's `process()`). A crash or a failed batch redelivers from the committed offset; `INGEST_DEDUPE=key` drops what MongoDB already has. The readings topic is therefore at least once, and every reading carries MongoDB's dedupe key, which the Flink job uses to drop repeats (keyed state with a one-hour TTL). Copies from several gateways go the same way.
+| Part                 | Code                                                        | What it does                                                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Mosquitto            | `infra/mosquitto.conf`, `k8s/overlays/kafka/mosquitto.conf` | The MQTT broker gateways publish to (`gateways/<gw>/telegrams`, QoS 1), as on the default path                                                                                                                                                                                                                                                                                                 |
+| MQTT-to-Kafka bridge | `src/bridge.ts`, `src/bridge/`                              | Kafka has no MQTT listener, so this forwards each telegram as it is, keyed by EURID, with the gateway in a header. A separate entry point in the same image (`dist/bridge.js`), with `/health`, `/ready` (connected to MQTT) and `/stats`. Production would use a Kafka Connect MQTT source or the broker's own Kafka integration (EMQX, HiveMQ); this one is ~100 lines to show the ack chain |
+| Kafka                | `docker-compose.yml`, `k8s/overlays/kafka/kafka.yaml`       | One KRaft node (broker and controller, no ZooKeeper), Apache Kafka 4.2. Topic auto-creation off: `infra/kafka/create-topics.sh` makes them                                                                                                                                                                                                                                                     |
+| Ingest               | `src/ingest/kafka-consumer.ts`, `src/common/kafka.ts`       | The app with `INGEST_SOURCE=kafka`: a consumer group on the telegrams; the same `TelegramProcessor` as MQTT and AMQP decodes, batches and writes. `ReadingsPublisher` then publishes each stored batch to the readings topic                                                                                                                                                                   |
+| Flink job            | `flink/` (Java 21, Maven, Flink 2.3)                        | Reads the readings, drops repeats, computes room stats and door alerts, writes them to two topics. Application mode: the JobManager runs the job's `main()`                                                                                                                                                                                                                                    |
+| Results consumer     | `src/analytics/stream-results.consumer.ts`                  | With `KAFKA_RESULTS=1` (the ingest pods): stores the job's results in MongoDB (`room_stats`, `alerts`), upserting by their ids                                                                                                                                                                                                                                                                 |
+| API                  | `src/analytics/analytics.controller.ts`                     | `GET /rooms/stats`, `GET /alerts`, tenant-scoped like everything else                                                                                                                                                                                                                                                                                                                          |
+| Kafka client         | `@platformatic/kafka`                                       | Pure TypeScript (no native addon, so it runs on Bun and in the Alpine image on arm64); its `process()` commits offsets only for finished messages                                                                                                                                                                                                                                              |
 
-**The Flink job** (Java 21, Flink 2.3, `flink/`) runs on **event time**: the gateway's timestamp, with watermarks per Kafka partition (30 s allowed out of order, idle partitions skipped after a minute).
+### Topics and messages
 
-- _Room stats:_ readings keyed by tenant and room (the device's `location`), 5-minute tumbling windows, folded into running sums as they arrive (`AggregateFunction`): average, min and max of each number, share of true for each yes/no field, readings and devices. Late readings are counted (metric `lateReadings`), not added.
-- _Doors left open:_ a `KeyedProcessFunction` per contact sensor with an event-time timer at opened + 10 minutes: "door-open" when it fires, "door-closed" when the sensor closes afterwards. Because it's event time, replaying last week's readings raises last week's alerts at the right times. The flip side: with no new readings the watermark stands still, so the last window and any pending timer wait for the next readings.
-- Checkpoints every 30 s (state exactly once); the Kafka sinks are at least once. Every result has an id (room and window start, device and opening time) and the app upserts by it, so a replay after a failure changes nothing. Exactly-once sinks would need Kafka transactions and `read_committed` consumers, with results held back until each checkpoint.
-- Operator ids are fixed (`uid(...)`), so a savepoint survives changes to the job. Tests run the functions in Flink's operator harness with real keyed state and timers (`mvn verify` in `flink/`).
+| Topic                   | Partitions | Kept    | Key              | Written by | Read by (group)                         |
+| ----------------------- | ---------- | ------- | ---------------- | ---------- | --------------------------------------- |
+| `sensorgrid.telegrams`  | 6          | 7 days  | EURID            | bridge     | ingest (`sensorgrid-ingest`)            |
+| `sensorgrid.readings`   | 6          | 7 days  | EURID            | ingest     | Flink (`sensorgrid-flink`)              |
+| `sensorgrid.room-stats` | 3          | 30 days | `tenantId\|room` | Flink      | results consumer (`sensorgrid-results`) |
+| `sensorgrid.alerts`     | 3          | 30 days | EURID            | Flink      | results consumer (`sensorgrid-results`) |
 
-Run it locally (the demo settings make windows 60 s and the alert threshold 120 s, so results show within minutes):
+Partitions cap parallelism: up to 6 ingest pods share the telegrams, Flink reads the readings with up to 6 parallel tasks. Keying by device keeps each device's messages in order on one partition. Replication factor 1, because there is one broker.
+
+Telegrams are the gateway's JSON as it was published (`{"senderId","rorg","data","rssi","receivedAt"}`), header `gateway`. The other three are JSON, and both sides share the shape: change `src/ingest/readings-publisher.ts` with `flink/.../Reading.java`, and `src/analytics/events.ts` with `RoomStats.java` and `AlertEvent.java`.
+
+```jsonc
+// sensorgrid.readings
+{ "id": "0581A3F2|1797850000|{\"temperatureC\":14.9}",  // MongoDB's dedupe key: device, time slot, values
+  "tenantId": "6b28…", "deviceId": "0581A3F2", "eep": "A5-02-05",
+  "room": "Floor 1",            // the device's location; null without one
+  "ts": 1797850000123,          // the gateway's receive time, epoch ms: Flink's event time
+  "values": { "temperatureC": 14.9 }, "gatewayId": "gw-1", "rssi": -61 }
+
+// sensorgrid.room-stats
+{ "id": "6b28…|Floor 1|1797849900000", "tenantId": "6b28…", "room": "Floor 1",
+  "windowStart": 1797849900000, "windowEnd": 1797850200000, "readings": 533, "devices": 14,
+  "fields": { "temperatureC": { "avg": 20.71, "min": 18.8, "max": 22.4, "count": 282 } },
+  "flags":  { "motion": { "share": 0.54, "count": 114 } } }
+
+// sensorgrid.alerts: "door-open" when raised, "door-closed" when it ends (same id)
+{ "id": "EC2B000B|1797849527753", "type": "door-open", "tenantId": "6b28…",
+  "deviceId": "EC2B000B", "room": "Floor 3", "openedAt": 1797849527753, "at": 1797849647753 }
+```
+
+### Delivery: no step lets go before the next one has it
+
+1. **Gateway to bridge.** QoS 1 on a persistent MQTT session. The bridge holds each PUBACK until Kafka has the telegram (`src/common/mqtt-acks.ts`, the same trick as `INGEST_ACK=after-write`). A failed send drops the MQTT connection, and the broker sends the unacknowledged telegrams again.
+2. **Bridge to Kafka.** Idempotent producer, `acks=all`: a retry can't write a message twice.
+3. **Kafka to MongoDB.** Kafka has no per-message ack, only a committed offset per partition ("everything before this is done"), and telegrams finish out of order: a dropped one at once, a stored one when its batch is written. So `ConsumeLoop` commits each partition only up to the last offset below which every telegram is stored **and** published to the readings topic. A crash or a failed batch redelivers from the committed offset, and `INGEST_DEDUPE=key` drops what MongoDB already has.
+4. **Readings to Flink.** The readings topic is at least once: a redelivered batch is published again. Skipping MongoDB's duplicates there would lose readings whose first publish failed. So every reading carries MongoDB's dedupe key as `id`, and the Flink job keeps the first per id (keyed state with a one-hour TTL). Copies from several gateways go the same way.
+5. **Flink to the results.** State is exactly once (checkpoints every 30 s). The Kafka sinks are at least once: after a failure the job replays from its last checkpoint and may write a result again. Results have ids and the app upserts by them, so a repeat changes nothing. Exactly-once sinks would need Kafka transactions and `read_committed` consumers, with results held back until each checkpoint.
+
+The one known gap is the existing one: `INGEST_DEDUPE=key` claims a reading's key before inserting it, and a crash between the two loses that reading on redelivery (`ReadingsWriter.claimKeys`).
+
+### The Flink job
+
+`SensorgridJob` builds the pipeline. Settings are environment variables: `KAFKA_BROKERS`, the topic names, `ROOM_STATS_WINDOW_SECONDS` (300), `DOOR_OPEN_ALERT_SECONDS` (600), `OUT_OF_ORDERNESS_SECONDS` (30), `IDLENESS_SECONDS` (60), `DEDUPE_TTL_SECONDS` (3600), `FLINK_GROUP_ID` (`sensorgrid-flink`). Compose and k8s set 60 s windows and a 120 s alert threshold, so a demo shows results within minutes.
+
+- **Event time.** Timestamps are the gateway's, and watermarks are made per Kafka partition inside the source: 30 s out of order allowed, and a partition quiet for a minute stops holding the watermark back. Replaying last week's readings gives last week's windows and alerts, at the right times. The cost: with no new readings the watermark stands still, so the last window and any pending alert wait for the next readings.
+- **Drop repeats** (`DropRepeats`): keyed by reading id, one flag per id with a TTL.
+- **Room stats** (`RoomStatsAggregate`, `RoomStatsWindow`): readings with a room, keyed by tenant and room, tumbling windows. An `AggregateFunction` folds each reading into running sums as it arrives (a window keeps one small accumulator, not its readings): average, min and max per number, share of true per yes/no field, readings and devices. Readings that arrive after their window closed go to a side output and the `lateReadings` metric, not into the stats.
+- **Doors left open** (`DoorOpenAlert`): contact sensors (`D5-00-01`), keyed by device. A `KeyedProcessFunction` remembers the reading that opened the door and sets an event-time timer at opened + threshold. If it fires, "door-open"; when the door closes after that, "door-closed". A short opening cancels the timer; a closed reading older than the opening is ignored.
+- **Operator ids are fixed** (`uid(...)`), so a savepoint still restores after the job changes.
+- **Tests** (`mvn verify` in `flink/`, also in CI): JSON parsing, the aggregate, and `DropRepeats` and `DoorOpenAlert` in Flink's operator test harness, with real keyed state, watermarks and timers.
+
+### API
+
+Both need the tenant's `x-api-key`, and return only that tenant's data. They're empty unless the Kafka path runs, since nothing else computes them.
+
+```bash
+curl -H "x-api-key: $KEY" "localhost:3000/rooms/stats?room=Floor%201&from=2026-12-21T10:00:00Z&limit=50"
+#   newest window first; room optional; from/to default to the last 24 h (31 days at most); limit 1..2000 (288)
+curl -H "x-api-key: $KEY" "localhost:3000/alerts?state=all"
+#   state=open (default: not closed yet) or all; limit 1..1000 (100)
+```
+
+### Running it locally
 
 ```bash
 docker compose --profile kafka up -d      # Kafka :9095, topics, Flink (UI http://127.0.0.1:8083), Kafka UI http://127.0.0.1:8085
 INGEST_SOURCE=kafka KAFKA_BROKERS=127.0.0.1:9095 KAFKA_RESULTS=1 INGEST_DEDUPE=key bun run start:dev
-MQTT_URL=mqtt://127.0.0.1:1884 KAFKA_BROKERS=127.0.0.1:9095 bun run start:bridge   # another shell (PORT=3001 if 3000 is taken)
-bun run demo:seed && bun run demo:sim 50
-curl -H "x-api-key: $KEY" "localhost:3000/rooms/stats?room=Floor%201"
-curl -H "x-api-key: $KEY" "localhost:3000/alerts?state=all"
+PORT=3001 MQTT_URL=mqtt://127.0.0.1:1884 KAFKA_BROKERS=127.0.0.1:9095 bun run start:bridge   # another shell
+bun run demo:seed && bun run demo:sim 50  # the simulator's doors keep their state; some stay open for minutes
+curl -H "x-api-key: $KEY" "localhost:3000/rooms/stats"
+curl -s localhost:3001/stats                                  # the bridge: received, forwarded, failed
+curl -H "x-admin-token: change-me" localhost:3000/ingest/stats
 ```
 
-On Kiri's k3s it's its own namespace, `sensorgrid-kafka` (`skaffold run -p kafka`, see "Dev: Skaffold"): Kafka (one KRaft node), Mosquitto, two bridges, ingest, API, MongoDB, and Flink in application mode with **Kubernetes HA**. The JobManager keeps its leadership and latest checkpoint in ConfigMaps, so a new JobManager resumes the job from that checkpoint instead of starting over (it needs a service account limited to ConfigMaps in its namespace, and egress to the API server). Production stays on RabbitMQ.
+`docker compose --profile kafka stop` stops it; the topics and Flink's checkpoints are in the `kafka-data` and `flink-data` volumes. Compose's Flink has no HA: a JobManager restart starts the job again from the group's committed offsets, without its state.
 
-Checked:
+### On Kubernetes (`sensorgrid-kafka`)
+
+`k8s/overlays/kafka` is the base app with RabbitMQ removed and the Kafka path added; `skaffold run -p kafka` builds both images and deploys it, `skaffold delete -p kafka` removes it (see "Dev: Skaffold" for the port-forwards). It needs about 3 GB of memory on top of the other namespaces.
+
+| What                                      | Kind                                   | Notes                                                                                                                                                                                |
+| ----------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `kafka`                                   | StatefulSet (1), headless Service, PVC | KRaft, uid 1000, 512 MB heap, fixed `CLUSTER_ID` so its volume matches after a restart                                                                                               |
+| `kafka-topics`                            | Job                                    | Runs `infra/kafka/create-topics.sh` (the same script as compose). A Job's spec can't change: delete it to run a changed one                                                          |
+| `mosquitto`                               | Deployment, Service :1883              | anonymous (dev), `max_inflight_messages 1000` so the bridge's held acks don't stall it                                                                                               |
+| `mqtt-kafka-bridge`                       | StatefulSet (2), headless Service      | A StatefulSet for stable pod names: each name is its MQTT client id, so a restarted bridge resumes its persistent session. The two share the telegrams through a shared subscription |
+| `sensorgrid-ingest`                       | Deployment (HPA 1 to 4)                | `INGEST_SOURCE=kafka`, `INGEST_DEDUPE=key`, `KAFKA_RESULTS=1`                                                                                                                        |
+| `flink-jobmanager`                        | Deployment (1, Recreate), Service      | Application mode; RPC 6123, blob 6124, UI 8081                                                                                                                                       |
+| `flink-taskmanager`                       | Deployment (1, Recreate)               | 2 slots, parallelism 2                                                                                                                                                               |
+| `flink-data`                              | PVC                                    | Checkpoints and HA files, mounted by both Flink pods (one node, so ReadWriteOnce is enough; production uses object storage)                                                          |
+| `flink` + `flink-ha`                      | ServiceAccount, Role, RoleBinding      | Kubernetes HA: get, list, watch, create, update, patch and delete ConfigMaps in this namespace, nothing else                                                                         |
+| `sensorgrid-api`, `mongo`, `mongo-backup` | as in the base                         |                                                                                                                                                                                      |
+
+**Kubernetes HA for Flink.** The JobManager keeps its leadership and a pointer to the latest checkpoint in ConfigMaps (`sensorgrid-flink-…`). A new JobManager reads them and resumes the job from that checkpoint, under the same job id, instead of starting over. The TaskManagers find the JobManager the same way. That's why the Flink pods, alone in the cluster, mount a service account token.
+
+**Security.** Pod Security "restricted" like the other namespaces (Kafka as uid 1000, Mosquitto 1883, Flink 9999, the app 1000), and default deny both ways. On top of the base's rules (`k8s/overlays/kafka/network-policy.yaml`): Kafka's 9092 only from ingest, the bridges, Flink and the topics job; the bridges reach only Mosquitto and Kafka; Flink's pods reach each other, Kafka, and the API server's port 6443 for HA (no pod selector can name the API server); Mosquitto's 1883 is open to gateways; ingest reaches MongoDB and Kafka, and RabbitMQ's rules are gone. Kafka and Mosquitto have no auth or TLS here.
+
+### Operating it
+
+```bash
+k() { kubectl --context kiri -n sensorgrid-kafka "$@"; }
+# Consumer lag per partition (compose: docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 ...)
+k exec kafka-0 -- /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group sensorgrid-ingest
+# Topics
+k exec kafka-0 -- /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic sensorgrid.telegrams
+# The Flink job: state, checkpoints (and whether it restored from one), exceptions
+k port-forward svc/flink-jobmanager 8084:8081 &   # then http://127.0.0.1:8084, or:
+curl -s 127.0.0.1:8084/jobs/overview
+curl -s 127.0.0.1:8084/jobs/<job id>/checkpoints
+# Each bridge's counters
+k exec mqtt-kafka-bridge-0 -- wget -qO- localhost:3000/stats
+```
+
+- **Scaling ingest:** raise the HPA's floor; Kafka rebalances the 6 partitions over the pods (more than 6 pods would sit idle).
+- **Reprocessing:** the telegrams stay for 7 days. To store them again (into a fixed database, say), stop the ingest and reset the group: `kafka-consumer-groups.sh --group sensorgrid-ingest --reset-offsets --to-datetime 2026-12-21T00:00:00.000 --topic sensorgrid.telegrams --execute`. Or run a new group alongside. A new consumer of any topic (a ClickHouse loader, a second Flink job) is just a new group.
+- **Changing the Flink job:** keep the operator `uid`s. To carry state across a change, stop it with a savepoint (`POST /jobs/<id>/stop` with `{"targetDirectory": "file:///flink-data/savepoints"}`), deploy, and start from it (`--fromSavepoint <path>` on the JobManager's `standalone-job` arguments). Without one, the job starts from the group's committed offsets with empty state: the open windows and open-door timers start over.
+- **Upgrading Flink:** Flink, its Kafka connector and the image move together (see "Dependency updates").
+
+### What happens when something fails
+
+| Failure                        | What happens                                                                                                                                                                                     |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Ingest pod crashes             | Its partitions move to the other pods after the 10 s session timeout (the client's default of 60 s left ingest stalled a minute). Uncommitted telegrams are read again; MongoDB drops the copies |
+| Ingest stopped gracefully      | Stops fetching, writes and publishes the last batch, commits, leaves the group at once: no wait, no copies                                                                                       |
+| MongoDB down                   | Batches fail, the loop consumes again from the committed offset every 2 s; telegrams wait in Kafka (7 days) instead of being dead-lettered                                                       |
+| Bridge pod crashes             | The other bridge keeps forwarding; the restarted one resumes its MQTT session and gets what the broker kept for it                                                                               |
+| Kafka down                     | Bridge sends fail: no MQTT acks, and Mosquitto keeps the telegrams (up to `max_queued_messages` per session, in memory). Ingest and Flink wait and resume                                        |
+| Flink TaskManager crashes      | The JobManager restarts the tasks from the last checkpoint                                                                                                                                       |
+| Flink JobManager crashes (k8s) | The new one resumes the job from the latest checkpoint (Kubernetes HA)                                                                                                                           |
+| A malformed message            | Telegrams: counted as `invalid` by ingest. Readings: skipped by Flink's deserializer. Results: skipped and logged by the results consumer. None is retried forever                               |
+
+### Checked
 
 - **Exact counts end to end.** Locally and on k3s, the readings stored always equalled the simulator's distinct count, and for every 1-minute window, Flink's room count equalled what MongoDB holds for that room and minute (9, 30 and 12 windows in three runs). That includes runs with a `kill -9` of the ingest and the Flink TaskManager killed (job restored from checkpoint), and, on k3s, the JobManager, the ingest pod and a bridge pod force-deleted one after another while 50 telegrams/s arrived: 9,049 of 9,049 stored, the job back under the same id from checkpoint 6.
-- **Failover time.** After a `kill -9`, the new ingest instance resumed after 11 s. With the client's default session timeout it was about a minute: a crashed member keeps its partitions until the session expires, so `src/common/kafka.ts` sets 10 s.
-- **Throughput.** One NestJS process (`node dist/main.js`, the same build the MQTT numbers above used) draining a backlog of 100,000 telegrams from 40 devices: 156,000 to 166,000 telegrams/s stored, 96,000 to 107,000/s when it also publishes the readings for Flink (three runs each). The MQTT drain was 24,600/s: there one Node thread handles every MQTT packet, while a Kafka consumer gets fetched batches. With more devices, MongoDB's cost per device (see the write-ups) takes over again.
+- **Failover time.** After a `kill -9`, the new ingest instance resumed after 11 s, against about a minute with the client's default session timeout.
+- **Throughput.** One NestJS process (`node dist/main.js`, the same build the MQTT numbers above used) draining a backlog of 100,000 telegrams from 40 devices: 156,000 to 166,000 telegrams/s stored, 96,000 to 107,000/s when it also publishes the readings for Flink (three runs each). The MQTT drain was 24,600/s: there one Node thread handles every MQTT packet, while a Kafka consumer gets fetched batches. With more devices, MongoDB's cost per device (see the write-ups) takes over again. Not part of `bench/`.
+- **Tests.** `bun run test:e2e:kafka` against a real broker (telegrams in, readings stored and published with one shared id, results stored and served, tenant isolation), unit tests for the parsing and keys, and the Flink tests; CI runs all of them with a Kafka service container.
 
-Compared with RabbitMQ for this job: a queue forgets a telegram once it's acked; a log keeps it for a week, so a new consumer group (Flink, a ClickHouse loader, a fix replaying last Tuesday) reads the same history independently, and one device's telegrams stay in order on one partition. The price is more to run (Kafka, a bridge, Flink's JobManager and TaskManager: about 3 GB more memory here) and parallelism capped by the partition count. Kafka and Flink are not part of the benchmarks in `bench/`.
+### Kafka or RabbitMQ for this
+
+A queue forgets a telegram once it's acked. A log keeps it for a week, so a new consumer group (Flink, a ClickHouse loader, a fix replaying last Tuesday) reads the same history on its own, and one device's telegrams stay in order on one partition. The price: more to run (Kafka, a bridge, Flink's JobManager and TaskManager), parallelism capped by the partition count, no per-message retry or dead-letter queue (a failure stops the partition until it's fixed), and no MQTT built in.
+
+### Not done here
+
+- One Kafka node, replication factor 1. Production: three brokers, `min.insync.replicas=2`, so `acks=all` survives losing one.
+- No auth or TLS on Kafka or Mosquitto (SASL/SCRAM or mTLS with ACLs per client in production).
+- Flink checkpoints on a local volume, one TaskManager, and no HA in compose. Production: object storage (S3) and the Flink Kubernetes Operator.
+- No schema registry: the JSON shapes are kept in step by hand on both sides (and the e2e test).
+- No metrics export (Prometheus) for consumer lag or Flink; check them with the commands above.
 
 ## Kubernetes
 
