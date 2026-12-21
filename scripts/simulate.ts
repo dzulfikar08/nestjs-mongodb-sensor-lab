@@ -1,7 +1,8 @@
 // Pretends to be gateways: publishes radio-sensor telegrams for the devices in
-// .demo.json. Usage: bun scripts/simulate.ts [telegramsPerSecond=20] [seconds=0 (forever)]
+// .demo.json (DEMO_FILE overrides it). Usage: bun scripts/simulate.ts [telegramsPerSecond=20] [seconds=0 (forever)]
 // Publishes to MQTT_URL from .env; SIM_MQTT_URL overrides it, e.g. RabbitMQ's MQTT plugin:
 // SIM_MQTT_URL=mqtt://gateway:gateway@127.0.0.1:1886 bun run demo:sim 50
+// The Kafka path reads Mosquitto through the bridge, so it needs no override.
 // Also sends a few unknown-device, teach-in and garbage telegrams, like a real radio does.
 import { readFileSync } from 'node:fs';
 import { connect } from 'mqtt';
@@ -12,7 +13,9 @@ const env = Object.fromEntries(
     .filter((l) => l.includes('=') && !l.startsWith('#'))
     .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]),
 );
-const demo = JSON.parse(readFileSync('.demo.json', 'utf8')) as {
+const demo = JSON.parse(
+  readFileSync(process.env.DEMO_FILE || '.demo.json', 'utf8'),
+) as {
   devices: { eurid: string; eep: string }[];
 };
 const rate = Number(process.argv[2] ?? 20);
@@ -26,8 +29,27 @@ const DATA = 0x08; // LRN bit set = data telegram
 const hour = () => new Date().getHours() + new Date().getMinutes() / 60;
 const noise = (n: number) => (Math.random() - 0.5) * n;
 
+// Each door or window's state. Usually a short open, now and then one left open for
+// minutes: what the Flink job's door alert (DOOR_OPEN_ALERT_SECONDS) looks for.
+const doors = new Map<string, { closed: boolean; until: number }>();
+function doorClosed(eurid: string): boolean {
+  const now = Date.now();
+  let d = doors.get(eurid);
+  if (!d || now >= d.until) {
+    const closed = !(d?.closed ?? true);
+    const forMs = closed
+      ? 30_000 + Math.random() * 120_000
+      : Math.random() < 0.2
+        ? 120_000 + Math.random() * 300_000 // left open
+        : 5_000 + Math.random() * 20_000;
+    d = { closed, until: now + forMs };
+    doors.set(eurid, d);
+  }
+  return d.closed;
+}
+
 // Inverse of the decoders in src/profiles/eep.ts
-function encode(eep: string): { rorg: string; data: string } {
+function encode(eep: string, eurid: string): { rorg: string; data: string } {
   const officeHours = hour() > 8 && hour() < 18;
   switch (eep) {
     case 'A5-02-05': {
@@ -54,7 +76,7 @@ function encode(eep: string): { rorg: string; data: string } {
       };
     }
     default: {
-      const closed = Math.random() < 0.85;
+      const closed = doorClosed(eurid);
       return { rorg: 'D5', data: hex([DATA | (closed ? 1 : 0)]) };
     }
   }
@@ -85,7 +107,7 @@ client.on('connect', () => {
         msg = { senderId: 42 }; // garbage
       else {
         const d = demo.devices[Math.floor(Math.random() * demo.devices.length)];
-        const telegram = encode(d.eep);
+        const telegram = encode(d.eep, d.eurid);
         const now = new Date();
         readings++;
         keys.add(

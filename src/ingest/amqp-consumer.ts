@@ -23,7 +23,7 @@ import { TelegramProcessor } from './telegram-processor.js';
 //
 // Ack after write is native here: AMQP acks each delivery by tag whenever the consumer
 // likes, so a telegram is acked only once its batch is in MongoDB. The MQTT path needs a
-// hack for the same thing (wrapping mqtt.js's _sendPacket, see mqtt-listener.ts).
+// hack for the same thing (wrapping mqtt.js's _sendPacket, see src/common/mqtt-acks.ts).
 // A crash redelivers whatever wasn't acked; telegrams stored but not yet acked come back
 // as duplicates (INGEST_DEDUPE=key drops them).
 @Injectable()

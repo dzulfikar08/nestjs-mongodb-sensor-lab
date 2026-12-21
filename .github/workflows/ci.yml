@@ -16,6 +16,23 @@ jobs:
       mongo:
         image: mongo:8
         ports: ['27017:27017']
+      # For the Kafka path's e2e test: one KRaft node, as in docker-compose.yml.
+      kafka:
+        image: apache/kafka:4.2.2@sha256:1213eb3943d551e5ed1fca7a4e109001cee35770b66a02a0c37a8964efe09b69
+        ports: ['9092:9092']
+        env:
+          KAFKA_NODE_ID: 1
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+          KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -33,6 +50,29 @@ jobs:
         run: bun run test:e2e
         env:
           E2E_MONGODB_URI: mongodb://localhost:27017/sensorgrid_test
+      - name: E2E tests, Kafka path (real Kafka and MongoDB)
+        run: bun run test:e2e:kafka
+        env:
+          E2E_MONGODB_URI: mongodb://localhost:27017/sensorgrid_test
+          E2E_KAFKA_BROKERS: localhost:9092
+
+  # The Flink job (flink/): unit tests with Flink's operator harness, and the job jar.
+  flink:
+    name: Flink job
+    runs-on: ubuntu-latest
+    defaults:
+      run: { working-directory: flink }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: flink/pom.xml
+      - run: mvn -B verify
 
   security:
     name: Secret and dependency scan
@@ -106,11 +146,11 @@ jobs:
           tar -xzf kubeconform.tar.gz -C "$RUNNER_TEMP/bin" kubeconform
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       # SealedSecret, Application and AppProject schemas come from the CRDs catalog.
-      - name: Render and validate k8s/ (both overlays and the Argo CD apps)
+      - name: Render and validate k8s/ (the overlays and the Argo CD apps)
         env:
           CRD_SCHEMAS: https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
         run: |
-          for dir in k8s/overlays/dev k8s/overlays/prod k8s/argocd/apps; do
+          for dir in k8s/overlays/dev k8s/overlays/prod k8s/overlays/kafka k8s/argocd/apps; do
             echo "== $dir"
             kubectl kustomize "$dir" | kubeconform -strict -summary -kubernetes-version 1.37.0 \
               -schema-location default -schema-location "$CRD_SCHEMAS" -
@@ -124,7 +164,7 @@ jobs:
   # commit doesn't loop back into CI.
   release:
     name: Release image and deploy commit
-    needs: [check, security, k8s]
+    needs: [check, security, k8s, flink]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     concurrency: { group: release, cancel-in-progress: false } # one deploy commit at a time

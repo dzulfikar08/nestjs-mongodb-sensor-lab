@@ -44,3 +44,57 @@ portForward:
       port: 1883,
       localPort: 1888,
     }
+profiles:
+  # The Kafka and Flink path (k8s/overlays/kafka, namespace sensorgrid-kafka):
+  #   skaffold run -p kafka      skaffold delete -p kafka
+  # Also builds the Flink job's image. API on 3004, MQTT (gateways, the simulator) on
+  # 1889, Flink's web UI on 8084.
+  - name: kafka
+    build:
+      local:
+        push: false
+      tagPolicy:
+        inputDigest: {}
+      artifacts:
+        - image: sensorgrid
+          custom:
+            buildCommand: ./scripts/k8s-dev-image.sh
+            dependencies:
+              dockerfile:
+                path: Dockerfile
+        - image: sensorgrid-flink
+          context: flink
+          custom:
+            buildCommand: ../scripts/k8s-dev-image.sh
+            dependencies:
+              dockerfile:
+                path: Dockerfile
+    manifests:
+      kustomize:
+        paths: [k8s/overlays/kafka]
+    deploy:
+      kubeContext: kiri
+      kubectl: {}
+      statusCheckDeadlineSeconds: 300
+    portForward:
+      - {
+          resourceType: service,
+          resourceName: sensorgrid-api,
+          namespace: sensorgrid-kafka,
+          port: 3000,
+          localPort: 3004,
+        }
+      - {
+          resourceType: service,
+          resourceName: mosquitto,
+          namespace: sensorgrid-kafka,
+          port: 1883,
+          localPort: 1889,
+        }
+      - {
+          resourceType: service,
+          resourceName: flink-jobmanager,
+          namespace: sensorgrid-kafka,
+          port: 8081,
+          localPort: 8084,
+        }

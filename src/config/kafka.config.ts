@@ -1,0 +1,57 @@
+import { registerAs } from '@nestjs/config';
+import { flag, int, oneOf, optional, required } from './env.js';
+
+// The Kafka path (README "Kafka and Flink"): gateways -> Mosquitto -> the bridge
+// (src/bridge.ts) -> topic sensorgrid.telegrams -> ingest (INGEST_SOURCE=kafka), which
+// stores readings and publishes them to sensorgrid.readings -> the Flink job
+// (flink/) -> sensorgrid.room-stats and sensorgrid.alerts -> this app again
+// (KAFKA_RESULTS=1), which keeps them in MongoDB for the API.
+export const kafkaConfig = registerAs('kafka', () => {
+  const ingest =
+    oneOf(
+      process.env,
+      'INGEST_SOURCE',
+      ['mqtt', 'amqp', 'kafka'] as const,
+      'mqtt',
+    ) === 'kafka';
+  const consumeResults = flag(process.env, 'KAFKA_RESULTS', false);
+  const brokers = optional(process.env, 'KAFKA_BROKERS');
+  return {
+    // Required when something here uses Kafka, so a missing value stops the app
+    // instead of ingesting nothing.
+    brokers: (ingest || consumeResults
+      ? required(process.env, 'KAFKA_BROKERS')
+      : (brokers ?? '')
+    )
+      .split(',')
+      .map((b) => b.trim())
+      .filter(Boolean),
+    clientId: optional(process.env, 'KAFKA_CLIENT_ID') ?? 'sensorgrid',
+    telegramsTopic:
+      optional(process.env, 'KAFKA_TELEGRAMS_TOPIC') ?? 'sensorgrid.telegrams',
+    // Readings the ingest decoded, for stream processing. Empty: not published.
+    readingsTopic:
+      process.env.KAFKA_READINGS_TOPIC === undefined
+        ? 'sensorgrid.readings'
+        : (optional(process.env, 'KAFKA_READINGS_TOPIC') ?? ''),
+    roomStatsTopic:
+      optional(process.env, 'KAFKA_ROOM_STATS_TOPIC') ??
+      'sensorgrid.room-stats',
+    alertsTopic:
+      optional(process.env, 'KAFKA_ALERTS_TOPIC') ?? 'sensorgrid.alerts',
+    // Consumer groups: the ingest pods share the telegrams' partitions; the results
+    // consumer is a separate group, so it reads every result whatever ingest does.
+    ingestGroup:
+      optional(process.env, 'KAFKA_INGEST_GROUP') ?? 'sensorgrid-ingest',
+    resultsGroup:
+      optional(process.env, 'KAFKA_RESULTS_GROUP') ?? 'sensorgrid-results',
+    // Telegrams handed to the processor and not yet stored, per instance. Like
+    // AMQP_PREFETCH: below the batch size a batch never fills. 0 = 2 x INGEST_BATCH.
+    inFlight: int(process.env, 'KAFKA_IN_FLIGHT', 0),
+    // Store room stats and alerts from the Flink job (sensorgrid.room-stats,
+    // sensorgrid.alerts) in MongoDB.
+    consumeResults,
+  };
+});
+
+export type KafkaConfig = ReturnType<typeof kafkaConfig>;

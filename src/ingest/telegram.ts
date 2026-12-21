@@ -1,3 +1,6 @@
+// Gateways publish each telegram to gateways/<gatewayId>/telegrams.
+export const TELEGRAM_TOPIC = 'gateways/+/telegrams';
+
 // What a gateway publishes for each radio telegram it hears.
 export interface Telegram {
   senderId: string; // EURID: the sender's 32-bit radio ID, 8 hex digits

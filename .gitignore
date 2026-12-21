@@ -2,5 +2,5 @@ node_modules
 dist
 coverage
 .env
-.demo.json
+.demo*.json
 *.tsbuildinfo

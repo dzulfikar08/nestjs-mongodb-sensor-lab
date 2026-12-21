@@ -144,7 +144,7 @@ export class DevicesService implements OnModuleInit {
   // Used by ingest: no tenant filter, because the radio ID is what identifies the device.
   findForIngest(eurid: string) {
     return this.devices
-      .findOne({ eurid, ...LIVE }, { tenantId: 1, eep: 1 })
+      .findOne({ eurid, ...LIVE }, { tenantId: 1, eep: 1, location: 1 })
       .lean();
   }
 

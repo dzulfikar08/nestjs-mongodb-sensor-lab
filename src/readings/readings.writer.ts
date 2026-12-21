@@ -19,6 +19,11 @@ const COMPACT_CHUNK = 1_000;
 const SEEN = 'readings_seen';
 const SEEN_TTL_S = 3600;
 
+// Device + time slot + values: two gateways' copies of one telegram share it, unless
+// a slot boundary falls between them.
+export const dedupeKey = (r: Reading, slotMs: number) =>
+  `${r.meta.deviceId}|${Math.floor(r.ts.getTime() / slotMs)}|${JSON.stringify(r.values)}`;
+
 const byDeviceThenTime = (a: Reading, b: Reading) =>
   a.meta.deviceId < b.meta.deviceId
     ? -1
@@ -66,10 +71,10 @@ export class ReadingsWriter implements OnModuleInit, OnModuleDestroy {
   }
 
   // Unordered insert: one bad document doesn't stop the rest of the batch.
-  // Returns how many readings were dropped as duplicates (dedupe "key" only).
-  async insertBatch(docs: Reading[]): Promise<number> {
-    const received = docs.length;
+  // Returns the readings it stored: all of them, less the duplicates dedupe "key" drops.
+  async insertBatch(docs: Reading[]): Promise<Reading[]> {
     if (this.config.dedupe === 'key') docs = await this.claimKeys(docs);
+    const stored = docs;
     if (docs.length > 0) {
       if (this.config.mode === 'landing') {
         await this.readings.db
@@ -85,7 +90,13 @@ export class ReadingsWriter implements OnModuleInit, OnModuleDestroy {
         await this.readings.insertMany(docs, { ordered: false, lean: true });
       }
     }
-    return received - docs.length;
+    return stored;
+  }
+
+  // The dedupe "key" mode's key for a reading. Readings published to Kafka carry it,
+  // so the Flink job drops the same copies MongoDB does.
+  dedupeKey(r: Reading): string {
+    return dedupeKey(r, this.config.dedupeMs);
   }
 
   // Each reading claims a key with a unique _id in a plain collection, because the
@@ -97,11 +108,7 @@ export class ReadingsWriter implements OnModuleInit, OnModuleDestroy {
   private async claimKeys(docs: Reading[]): Promise<Reading[]> {
     if (docs.length === 0) return docs;
     const at = new Date();
-    const slotMs = this.config.dedupeMs;
-    const keys = docs.map((r) => ({
-      _id: `${r.meta.deviceId}|${Math.floor(r.ts.getTime() / slotMs)}|${JSON.stringify(r.values)}`,
-      at,
-    }));
+    const keys = docs.map((r) => ({ _id: this.dedupeKey(r), at }));
     const taken = new Set<number>();
     try {
       await this.readings.db

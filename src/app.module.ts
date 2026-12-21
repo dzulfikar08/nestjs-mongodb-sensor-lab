@@ -6,6 +6,8 @@ import { ThrottlerModule } from '@nestjs/throttler';
 import { RateLimitGuard } from './common/rate-limit.guard.js';
 import { appConfig, type AppConfig } from './config/app.config.js';
 import { ingestConfig } from './config/ingest.config.js';
+import { kafkaConfig } from './config/kafka.config.js';
+import { AnalyticsModule } from './analytics/analytics.module.js';
 import { DevicesModule } from './devices/devices.module.js';
 import { HealthModule } from './health/health.module.js';
 import { IngestModule } from './ingest/ingest.module.js';
@@ -14,7 +16,10 @@ import { TenantsModule } from './tenants/tenants.module.js';
 
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true, load: [appConfig, ingestConfig] }),
+    ConfigModule.forRoot({
+      isGlobal: true,
+      load: [appConfig, ingestConfig, kafkaConfig],
+    }),
     MongooseModule.forRootAsync({
       inject: [appConfig.KEY],
       useFactory: (app: AppConfig) => ({
@@ -38,6 +43,7 @@ import { TenantsModule } from './tenants/tenants.module.js';
     DevicesModule,
     ReadingsModule,
     IngestModule,
+    AnalyticsModule,
   ],
   providers: [
     // Before the controllers' own guards, so bad API keys count against the limit too.

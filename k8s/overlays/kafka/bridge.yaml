@@ -1,0 +1,66 @@
+# The MQTT-to-Kafka bridge (src/bridge.ts, same image as the app). A StatefulSet for
+# stable names: each pod's name is its MQTT client id, so after a restart it resumes
+# its persistent session and gets what the broker kept for it. The two share the
+# telegrams through an MQTT shared subscription.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mqtt-kafka-bridge
+spec:
+  clusterIP: None # only to give the StatefulSet its pod names
+  selector: { app: mqtt-kafka-bridge }
+  ports:
+    - { name: http, port: 3000 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mqtt-kafka-bridge
+spec:
+  serviceName: mqtt-kafka-bridge
+  replicas: 2
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: { app: mqtt-kafka-bridge }
+  template:
+    metadata:
+      labels: { app: mqtt-kafka-bridge }
+    spec:
+      terminationGracePeriodSeconds: 20
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: bridge
+          image: sensorgrid
+          command: [bun, dist/bridge.js]
+          ports:
+            - { name: http, containerPort: 3000 }
+          env:
+            - { name: MQTT_URL, value: 'mqtt://mosquitto:1883' }
+            - name: MQTT_CLIENT_ID
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - { name: KAFKA_BROKERS, value: 'kafka:9092' }
+            - { name: LOG_FORMAT, value: json }
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { memory: 256Mi }
+          startupProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }

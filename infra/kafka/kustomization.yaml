@@ -1,0 +1,6 @@
+# The topic script docker compose runs, packaged for k8s/overlays/kafka, so there is one copy.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configMapGenerator:
+  - name: kafka-topics
+    files: [create-topics.sh]

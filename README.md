@@ -1,6 +1,6 @@
 # NestJS + MongoDB sensor lab
 
-A small multi-tenant IoT sensor platform, built to learn **NestJS** and **MongoDB** and to measure where they hold up for sensor data and where they don't: MQTT or RabbitMQ ingest, a MongoDB time-series collection, a tenant-scoped REST API, benchmarks, and a GitOps deploy to Kubernetes.
+A small multi-tenant IoT sensor platform, built to learn **NestJS** and **MongoDB** and to measure where they hold up for sensor data and where they don't: MQTT, RabbitMQ or Kafka ingest, Flink stream processing, a MongoDB time-series collection, a tenant-scoped REST API, benchmarks, and a GitOps deploy to Kubernetes.
 
 The app itself is called **sensorgrid**: that's the name of its database, queues, Kubernetes namespaces and deployments below.
 
@@ -46,13 +46,16 @@ src/
   tenants/     tenants and their API keys (stored hashed)
   devices/     commissioning, device list, "last seen" state
   readings/    time-series schema, ReadingsService (API reads), ReadingsWriter (ingest writes)
-  ingest/      MQTT listener, AMQP consumer, telegram parser, batching processor, ingest stats
+  ingest/      MQTT listener, AMQP and Kafka consumers, telegram parser, batching processor, readings publisher, ingest stats
+  analytics/   the Flink job's results: room stats and alerts, their consumer and API
+  bridge/      the MQTT-to-Kafka bridge (its own entry point, src/bridge.ts)
   profiles/    decoders for four equipment profiles, with tests
   health/      /health (liveness) and /ready (MongoDB reachable)
 bench/         the benchmarks, their results and notes
 scripts/       demo seed and gateway simulator
-infra/         Mosquitto and RabbitMQ config
-k8s/           Kubernetes: kustomize base, dev (Skaffold) and prod (Argo CD) overlays
+flink/         the Flink job (Java, Maven): room stats and door alerts from the readings topic
+infra/         Mosquitto, RabbitMQ and Kafka config
+k8s/           Kubernetes: kustomize base, dev and kafka (Skaffold) and prod (Argo CD) overlays
 skaffold.yaml  the dev loop on Kiri's k3s
 ```
 
@@ -92,17 +95,19 @@ curl -X POST -H "x-api-key: $KEY" localhost:3000/devices/$DEV/restore   # 409 if
 
 Device lists are paged: `GET /devices?limit=100&offset=0` (limit 1 to 1000, sorted by name, then radio ID). A leaked tenant key is replaced with `POST /tenants/<id>/api-key` (admin token); the old key stops working at once.
 
-| Command            |                                                                                                                                                                                                       |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bun test`         | unit tests: profile decoders, telegram parser, config parsing                                                                                                                                         |
-| `bun run test:e2e` | the HTTP API against the Docker MongoDB (database `sensorgrid_test`): tenant isolation, validation, error shapes against the OpenAPI docs, key rotation, paging, security headers, rate limit, health |
-| `bun lint`         | type-aware lint; rules in `bunfig.toml`                                                                                                                                                               |
-| `bun check`        | type check                                                                                                                                                                                            |
-| `bun fmt`          | format (`bun fmt --check` in CI)                                                                                                                                                                      |
-| `bun audit --prod` | known vulnerabilities in runtime dependencies                                                                                                                                                         |
-| `bun run verify`   | lint, type check, format check, unit tests and build in one go                                                                                                                                        |
+| Command                  |                                                                                                                                                                                                       |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bun test`               | unit tests: profile decoders, telegram parser, config parsing                                                                                                                                         |
+| `bun run test:e2e`       | the HTTP API against the Docker MongoDB (database `sensorgrid_test`): tenant isolation, validation, error shapes against the OpenAPI docs, key rotation, paging, security headers, rate limit, health |
+| `bun run test:e2e:kafka` | the Kafka path against a real broker (`E2E_KAFKA_BROKERS=127.0.0.1:9095`, topics per run): telegrams stored and published, stream results stored and served                                           |
+| `mvn verify` in `flink/` | the Flink job's tests and jar (or `docker build flink`)                                                                                                                                               |
+| `bun lint`               | type-aware lint; rules in `bunfig.toml`                                                                                                                                                               |
+| `bun check`              | type check                                                                                                                                                                                            |
+| `bun fmt`                | format (`bun fmt --check` in CI)                                                                                                                                                                      |
+| `bun audit --prod`       | known vulnerabilities in runtime dependencies                                                                                                                                                         |
+| `bun run verify`         | lint, type check, format check, unit tests and build in one go                                                                                                                                        |
 
-GitHub Actions runs the same on every push and PR (`.github/workflows/ci.yml`): lint, type check, format check, unit tests, build, the e2e tests against a MongoDB service container, `bun audit` on runtime dependencies, and a gitleaks secret scan over the whole history. A third job builds the Docker image, checks that it starts against MongoDB, scans it for vulnerabilities with Grype, and validates the rendered `k8s/` overlays and Argo CD apps with kubeconform. On `main`, a fourth job releases: a signed multi-arch image to GHCR and a deploy commit on the `deploy` branch, which Argo CD tracks (see "Production").
+GitHub Actions runs the same on every push and PR (`.github/workflows/ci.yml`): lint, type check, format check, unit tests, build, both e2e suites against MongoDB and Kafka service containers, the Flink job's tests, `bun audit` on runtime dependencies, and a gitleaks secret scan over the whole history. Another job builds the Docker image, checks that it starts against MongoDB, scans it for vulnerabilities with Grype, and validates the rendered `k8s/` overlays and Argo CD apps with kubeconform. On `main`, once all of them pass, the release job publishes a signed multi-arch image to GHCR and a deploy commit on the `deploy` branch, which Argo CD tracks (see "Production").
 
 `bench/` is left out of lint and formatting: it's the code behind the published numbers and stays as it was measured. The app under test in the benchmarks runs on **Node** (`node dist/main.js`, built by `bun run build` as a Node-compatible bundle), so the results stay comparable with the published ones. The numbers were measured with the Nest CLI build; they have not been re-run on the Bun-built bundle. The benchmarks read CPU from `/proc` and the Docker cgroup, so they run on Linux only.
 
@@ -110,27 +115,36 @@ GitHub Actions runs the same on every push and PR (`.github/workflows/ci.yml`): 
 
 Read once at startup and validated: a bad value stops the app with a message instead of being misread. See `src/config/`.
 
-| Variable                            | Default                                    |                                                                                |
-| ----------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------ |
-| `PORT`                              | `3000`                                     |                                                                                |
-| `MONGODB_URI`                       | required                                   |                                                                                |
-| `ADMIN_TOKEN`                       | required                                   | for `/tenants` and `/ingest/*`; 32+ characters when `NODE_ENV=production`      |
-| `RATE_LIMIT_PER_MIN`                | `0` (off)                                  | requests per minute per client IP and pod; k8s sets 600                        |
-| `TRUST_PROXY_HOPS`                  | `0`                                        | proxies in front, so the client IP comes from `X-Forwarded-For`                |
-| `BODY_LIMIT`                        | `16kb`                                     | largest JSON body                                                              |
-| `LOG_FORMAT`, `ACCESS_LOG`          | `text`, `0`                                | `json`: one JSON object per line; `1`: log every request with its request id   |
-| `MQTT_URL`                          | unset                                      | unset: API only, no ingest                                                     |
-| `MQTT_CLIENT_ID`                    | unset                                      | set: a persistent session, so the broker queues while the ingest is down       |
-| `MQTT_SHARE_GROUP`                  | unset                                      | set: instances in the group share the telegrams                                |
-| `INGEST_ACK`                        | `receipt`                                  | `after-write` holds each MQTT ack until the reading is stored                  |
-| `INGEST_BATCH`, `INGEST_FLUSH_MS`   | `500`, `1000`                              | write when the batch is full or this old                                       |
-| `INGEST_SORT`                       | `1`                                        | sort each batch by device before the insert                                    |
-| `INGEST_LAST_SEEN`                  | `1`                                        | keep each device's latest values on its document                               |
-| `INGEST_DEDUPE`, `INGEST_DEDUPE_MS` | `none`                                     | `memory` (per instance, 2 s window) or `key` (unique key in MongoDB, 1 s slot) |
-| `INGEST_MODE`, `COMPACT_MS`         | `direct`, `0`                              | `landing`: write to a plain collection and compact into the time series        |
-| `INGEST_SOURCE`                     | `mqtt`                                     | `amqp`: consume a RabbitMQ queue instead (see "RabbitMQ ingest")               |
-| `AMQP_URL`                          | unset                                      | required with `amqp`                                                           |
-| `AMQP_QUEUE`, `AMQP_PREFETCH`       | `sensorgrid.telegrams`, 2 × `INGEST_BATCH` | the queue, and how many unacked telegrams a consumer holds                     |
+| Variable                                        | Default                                       |                                                                                          |
+| ----------------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `PORT`                                          | `3000`                                        |                                                                                          |
+| `MONGODB_URI`                                   | required                                      |                                                                                          |
+| `ADMIN_TOKEN`                                   | required                                      | for `/tenants` and `/ingest/*`; 32+ characters when `NODE_ENV=production`                |
+| `RATE_LIMIT_PER_MIN`                            | `0` (off)                                     | requests per minute per client IP and pod; k8s sets 600                                  |
+| `TRUST_PROXY_HOPS`                              | `0`                                           | proxies in front, so the client IP comes from `X-Forwarded-For`                          |
+| `BODY_LIMIT`                                    | `16kb`                                        | largest JSON body                                                                        |
+| `LOG_FORMAT`, `ACCESS_LOG`                      | `text`, `0`                                   | `json`: one JSON object per line; `1`: log every request with its request id             |
+| `MQTT_URL`                                      | unset                                         | unset: API only, no ingest                                                               |
+| `MQTT_CLIENT_ID`                                | unset                                         | set: a persistent session, so the broker queues while the ingest is down                 |
+| `MQTT_SHARE_GROUP`                              | unset                                         | set: instances in the group share the telegrams                                          |
+| `INGEST_ACK`                                    | `receipt`                                     | `after-write` holds each MQTT ack until the reading is stored                            |
+| `INGEST_BATCH`, `INGEST_FLUSH_MS`               | `500`, `1000`                                 | write when the batch is full or this old                                                 |
+| `INGEST_SORT`                                   | `1`                                           | sort each batch by device before the insert                                              |
+| `INGEST_LAST_SEEN`                              | `1`                                           | keep each device's latest values on its document                                         |
+| `INGEST_DEDUPE`, `INGEST_DEDUPE_MS`             | `none`                                        | `memory` (per instance, 2 s window) or `key` (unique key in MongoDB, 1 s slot)           |
+| `INGEST_MODE`, `COMPACT_MS`                     | `direct`, `0`                                 | `landing`: write to a plain collection and compact into the time series                  |
+| `INGEST_SOURCE`                                 | `mqtt`                                        | `amqp`: a RabbitMQ queue ("RabbitMQ ingest"); `kafka`: a Kafka topic ("Kafka and Flink") |
+| `AMQP_URL`                                      | unset                                         | required with `amqp`                                                                     |
+| `AMQP_QUEUE`, `AMQP_PREFETCH`                   | `sensorgrid.telegrams`, 2 × `INGEST_BATCH`    | the queue, and how many unacked telegrams a consumer holds                               |
+| `KAFKA_BROKERS`                                 | unset                                         | comma-separated; required with `kafka` or `KAFKA_RESULTS=1`                              |
+| `KAFKA_TELEGRAMS_TOPIC`, `KAFKA_READINGS_TOPIC` | `sensorgrid.telegrams`, `sensorgrid.readings` | readings are published for Flink; an empty value turns that off                          |
+| `KAFKA_ROOM_STATS_TOPIC`, `KAFKA_ALERTS_TOPIC`  | `sensorgrid.room-stats`, `sensorgrid.alerts`  | the Flink job's results                                                                  |
+| `KAFKA_INGEST_GROUP`, `KAFKA_RESULTS_GROUP`     | `sensorgrid-ingest`, `sensorgrid-results`     | consumer groups                                                                          |
+| `KAFKA_IN_FLIGHT`                               | 2 × `INGEST_BATCH`                            | telegrams waiting for their batch per instance, like `AMQP_PREFETCH`                     |
+| `KAFKA_RESULTS`                                 | `0`                                           | `1`: store the Flink job's room stats and alerts in MongoDB                              |
+| `KAFKA_CLIENT_ID`                               | `sensorgrid`                                  | prefix of the Kafka client ids                                                           |
+
+The bridge (`bun run start:bridge`) reads `MQTT_URL`, `KAFKA_BROKERS`, `PORT`, `LOG_FORMAT`, `MQTT_SHARE_GROUP` (default `kafka-bridge`) and `MQTT_CLIENT_ID` (default `kafka-bridge-<hostname>`; keep it stable, it names the persistent session). The Flink job reads `KAFKA_BROKERS`, the topic names, `ROOM_STATS_WINDOW_SECONDS` (300), `DOOR_OPEN_ALERT_SECONDS` (600), `OUT_OF_ORDERNESS_SECONDS` (30), `IDLENESS_SECONDS` (60) and `DEDUPE_TTL_SECONDS` (3600).
 
 The non-default values exist so the benchmarks can compare them; `bench/README.md` has what each one costs.
 
@@ -178,6 +192,61 @@ Checked on this laptop: `kill -9` of the app while 200 telegrams/s were arriving
 
 The costs: one more broker to run and watch, and a hop per telegram. A quorum queue on a single node has no replicas to make it safer and is slower than a classic queue (oee-lab measured 9,000 to 9,800 messages/s replayed against 15,000 for classic). It pays off with a three-node cluster. Not benchmarked here: `bench/` measures the MQTT path only.
 
+## Kafka and Flink (`INGEST_SOURCE=kafka`)
+
+A third path, shaped like a larger IoT platform's: MQTT at the edge, Kafka as the log in the middle, Flink for stream processing.
+
+```
+gateway ──MQTT──▶ Mosquitto ──$share/kafka-bridge──▶ MQTT-to-Kafka bridge (src/bridge.ts, 2 replicas)
+                                                       │  key = EURID, header gateway; MQTT ack after Kafka's
+                                                       ▼
+                                      topic sensorgrid.telegrams (6 partitions, 7 days)
+                                                       │  consumer group sensorgrid-ingest
+                                                       ▼
+            KafkaConsumer ──▶ TelegramProcessor (same decode and batch) ──▶ MongoDB readings
+                                                       │  and, before the offsets are committed:
+                                                       ▼
+                                      topic sensorgrid.readings (decoded, keyed by device)
+                                                       │
+                       Flink job (flink/): drop repeats ─┬─▶ 5-min room stats ──▶ sensorgrid.room-stats
+                                                         └─▶ door open too long ─▶ sensorgrid.alerts
+                                                       │  consumer group sensorgrid-results
+                                                       ▼
+            StreamResultsConsumer ──▶ MongoDB room_stats, alerts ──▶ GET /rooms/stats, GET /alerts
+```
+
+Kafka has no MQTT listener, so a bridge forwards each telegram as it is. It's about 100 lines (`src/bridge/mqtt-kafka-bridge.ts`), written to show the ack chain; production would use a Kafka Connect MQTT source or the broker's own Kafka integration (EMQX, HiveMQ).
+
+**No step acknowledges before the next one has the telegram.** The bridge holds each MQTT ack until Kafka (`acks=all`, idempotent producer) has the telegram; a failed send drops the MQTT connection, and the persistent session gets the unacked ones again. Kafka has no per-message ack, only a committed offset per partition ("everything before this is done"), and telegrams finish out of order (a dropped one at once, a stored one when its batch is written). So the consumer commits each partition only up to the last offset below which every telegram is stored **and** published to `sensorgrid.readings` (`ConsumeLoop` in `src/common/kafka.ts`, on the client's `process()`). A crash or a failed batch redelivers from the committed offset; `INGEST_DEDUPE=key` drops what MongoDB already has. The readings topic is therefore at least once, and every reading carries MongoDB's dedupe key, which the Flink job uses to drop repeats (keyed state with a one-hour TTL). Copies from several gateways go the same way.
+
+**The Flink job** (Java 21, Flink 2.3, `flink/`) runs on **event time**: the gateway's timestamp, with watermarks per Kafka partition (30 s allowed out of order, idle partitions skipped after a minute).
+
+- _Room stats:_ readings keyed by tenant and room (the device's `location`), 5-minute tumbling windows, folded into running sums as they arrive (`AggregateFunction`): average, min and max of each number, share of true for each yes/no field, readings and devices. Late readings are counted (metric `lateReadings`), not added.
+- _Doors left open:_ a `KeyedProcessFunction` per contact sensor with an event-time timer at opened + 10 minutes: "door-open" when it fires, "door-closed" when the sensor closes afterwards. Because it's event time, replaying last week's readings raises last week's alerts at the right times. The flip side: with no new readings the watermark stands still, so the last window and any pending timer wait for the next readings.
+- Checkpoints every 30 s (state exactly once); the Kafka sinks are at least once. Every result has an id (room and window start, device and opening time) and the app upserts by it, so a replay after a failure changes nothing. Exactly-once sinks would need Kafka transactions and `read_committed` consumers, with results held back until each checkpoint.
+- Operator ids are fixed (`uid(...)`), so a savepoint survives changes to the job. Tests run the functions in Flink's operator harness with real keyed state and timers (`mvn verify` in `flink/`).
+
+Run it locally (the demo settings make windows 60 s and the alert threshold 120 s, so results show within minutes):
+
+```bash
+docker compose --profile kafka up -d      # Kafka :9095, topics, Flink (UI http://127.0.0.1:8083), Kafka UI http://127.0.0.1:8085
+INGEST_SOURCE=kafka KAFKA_BROKERS=127.0.0.1:9095 KAFKA_RESULTS=1 INGEST_DEDUPE=key bun run start:dev
+MQTT_URL=mqtt://127.0.0.1:1884 KAFKA_BROKERS=127.0.0.1:9095 bun run start:bridge   # another shell (PORT=3001 if 3000 is taken)
+bun run demo:seed && bun run demo:sim 50
+curl -H "x-api-key: $KEY" "localhost:3000/rooms/stats?room=Floor%201"
+curl -H "x-api-key: $KEY" "localhost:3000/alerts?state=all"
+```
+
+On Kiri's k3s it's its own namespace, `sensorgrid-kafka` (`skaffold run -p kafka`, see "Dev: Skaffold"): Kafka (one KRaft node), Mosquitto, two bridges, ingest, API, MongoDB, and Flink in application mode with **Kubernetes HA**. The JobManager keeps its leadership and latest checkpoint in ConfigMaps, so a new JobManager resumes the job from that checkpoint instead of starting over (it needs a service account limited to ConfigMaps in its namespace, and egress to the API server). Production stays on RabbitMQ.
+
+Checked:
+
+- **Exact counts end to end.** Locally and on k3s, the readings stored always equalled the simulator's distinct count, and for every 1-minute window, Flink's room count equalled what MongoDB holds for that room and minute (9, 30 and 12 windows in three runs). That includes runs with a `kill -9` of the ingest and the Flink TaskManager killed (job restored from checkpoint), and, on k3s, the JobManager, the ingest pod and a bridge pod force-deleted one after another while 50 telegrams/s arrived: 9,049 of 9,049 stored, the job back under the same id from checkpoint 6.
+- **Failover time.** After a `kill -9`, the new ingest instance resumed after 11 s. With the client's default session timeout it was about a minute: a crashed member keeps its partitions until the session expires, so `src/common/kafka.ts` sets 10 s.
+- **Throughput.** One NestJS process (`node dist/main.js`, the same build the MQTT numbers above used) draining a backlog of 100,000 telegrams from 40 devices: 156,000 to 166,000 telegrams/s stored, 96,000 to 107,000/s when it also publishes the readings for Flink (three runs each). The MQTT drain was 24,600/s: there one Node thread handles every MQTT packet, while a Kafka consumer gets fetched batches. With more devices, MongoDB's cost per device (see the write-ups) takes over again.
+
+Compared with RabbitMQ for this job: a queue forgets a telegram once it's acked; a log keeps it for a week, so a new consumer group (Flink, a ClickHouse loader, a fix replaying last Tuesday) reads the same history independently, and one device's telegrams stay in order on one partition. The price is more to run (Kafka, a bridge, Flink's JobManager and TaskManager: about 3 GB more memory here) and parallelism capped by the partition count. Kafka and Flink are not part of the benchmarks in `bench/`.
+
 ## Kubernetes
 
 `k8s/` runs the RabbitMQ path on a single-node cluster, made for the k3s that ships with Kiri (`kiri k8s start`). It's kustomize: one base and two environments.
@@ -186,6 +255,7 @@ The costs: one more broker to run and watch, and a hop per telegram. A quorum qu
 k8s/base/                  the workloads (below), PDBs, network policies, backups, MongoDB's init script
 k8s/overlays/dev/          namespace sensorgrid-dev, plain lab secrets; deployed by Skaffold
 k8s/overlays/prod/         namespace sensorgrid, sealed secrets, image from GHCR; deployed by Argo CD
+k8s/overlays/kafka/        namespace sensorgrid-kafka: the Kafka and Flink path instead of RabbitMQ; Skaffold profile kafka
 k8s/platform/sealed-secrets/   the Sealed Secrets controller (pinned release)
 k8s/argocd/install/        Argo CD itself (pinned release)
 k8s/argocd/apps/           what Argo CD deploys: itself, Sealed Secrets, sensorgrid (two AppProjects)
@@ -209,7 +279,7 @@ Both app Deployments use the same image (`Dockerfile`: Bun 1.5 alpine, productio
 What a deployment gets, beyond the app's own checks (tenant isolation, validation, hashed API keys):
 
 - **API.** Strict security headers (a `default-src 'none'` CSP for JSON, a looser one for `/docs`), no `x-powered-by`, `Cache-Control: no-store`, JSON bodies up to 16 KB. Rate limit 600 requests a minute per client IP and pod, counted before the key check, so guessing keys is slow too; `429` has `Retry-After`. An `x-request-id` on every response, logged with each request as JSON. Tenant keys can be rotated (`POST /tenants/<id>/api-key`). The admin token must be 32+ characters, or the pod won't start.
-- **Pods.** Both namespaces enforce Pod Security "restricted": every container runs as a non-root user with no Linux capabilities, no privilege escalation and the runtime's seccomp profile; the app's root filesystem is read-only. No pod gets a service account token.
+- **Pods.** Every namespace enforces Pod Security "restricted": every container runs as a non-root user with no Linux capabilities, no privilege escalation and the runtime's seccomp profile; the app's root filesystem is read-only. No pod gets a service account token, except Flink's in `sensorgrid-kafka`, whose role can only manage ConfigMaps in that namespace (Kubernetes HA).
 - **Network.** Default deny in both directions. Every pod may resolve names; beyond that the API reaches only MongoDB, ingest pods only MongoDB and RabbitMQ's AMQP port, the backup job only MongoDB. Nothing can call out to the internet or the Kubernetes API. Coming in: the API on 3000 and MQTT on 1883 from anywhere, MongoDB only from the app and the backup job, AMQP only from ingest pods. Checked from the pods: allowed connections open; the rest, including `1.1.1.1:443` and `kubernetes.default`, are refused.
 - **Data stores.** MongoDB with auth; the app's user has `readWrite` on its own database only. RabbitMQ users split by role (see "RabbitMQ ingest"), no anonymous logins. Production passwords are random and sealed.
 - **Supply chain.** Base images pinned by digest. CI scans the image with Grype and fails on high or critical vulnerabilities that have a fix, runs `bun audit` and a gitleaks scan of the whole history, and pins every action to a commit SHA. The release is signed with cosign (keyless, GitHub's OIDC identity) and the deploy commit pins the image by digest; Argo CD only deploys commits that passed CI, so production runs exactly the image that was scanned and signed. Dependabot opens weekly update PRs for Bun packages, actions and the base image.
@@ -252,6 +322,17 @@ skaffold run        # the same once; `skaffold delete` removes it
 # Port-forwards from skaffold.yaml (chosen to not clash with docker compose):
 SEED_API_URL=http://127.0.0.1:3003 SEED_ADMIN_TOKEN=dev-admin-token-for-the-k8s-lab-only bun run demo:seed   # overwrites .demo.json
 SIM_MQTT_URL=mqtt://gateway:gateway@127.0.0.1:1888 bun run demo:sim 100 60
+```
+
+The Kafka and Flink path has its own profile and namespace, `sensorgrid-kafka` (it also builds the Flink image). `DEMO_FILE` keeps each environment's tenant key in its own file:
+
+```bash
+skaffold run -p kafka       # `skaffold delete -p kafka` removes it (about 3 GB of memory)
+kubectl --context kiri -n sensorgrid-kafka port-forward svc/sensorgrid-api 3004:3000 &
+kubectl --context kiri -n sensorgrid-kafka port-forward svc/mosquitto 1889:1883 &
+kubectl --context kiri -n sensorgrid-kafka port-forward svc/flink-jobmanager 8084:8081 &   # Flink UI
+SEED_API_URL=http://127.0.0.1:3004 SEED_ADMIN_TOKEN=kafka-admin-token-for-the-k8s-lab-only DEMO_FILE=.demo.kafka-k8s.json bun run demo:seed
+SIM_MQTT_URL=mqtt://127.0.0.1:1889 DEMO_FILE=.demo.kafka-k8s.json bun run demo:sim 50
 ```
 
 ### Production: GitHub Actions, GHCR and Argo CD
@@ -332,6 +413,8 @@ Still a single-node lab, on purpose:
 | Lifecycle hooks: connect on start, flush on shutdown, `enableShutdownHooks()`                                   | `src/ingest/mqtt-listener.ts`, `src/ingest/telegram-processor.ts`, `src/main.ts`                                                    |
 | OpenAPI from decorators, typed responses, every error documented with one shared schema                         | `@ApiProperty`, `@ApiOkResponse`, `@ApiNotFoundResponse` etc., `src/common/error-response.dto.ts`, `SwaggerModule` in `src/main.ts` |
 | Liveness and readiness                                                                                          | `src/health/health.controller.ts`                                                                                                   |
+| A second entry point with its own small module (no database), from the same code and image                      | `src/bridge.ts`, `src/bridge/bridge.module.ts`                                                                                      |
+| Consumers that commit only finished work: AMQP acks per message, Kafka offsets per partition                    | `src/ingest/amqp-consumer.ts`, `src/common/kafka.ts` (`ConsumeLoop`)                                                                |
 | Testing the whole app against a real database                                                                   | `test/tenancy.e2e-spec.ts`, env in `test/e2e-env.ts`                                                                                |
 
 ## Where each MongoDB idea lives
@@ -348,6 +431,7 @@ Still a single-node lab, on purpose:
 | Aggregation: `$match` → `$group` by `$dateTrunc` → `$sort`, with the field name whitelisted  | `ReadingsService.series`                                      |
 | Batched writes: unordered `insertMany`, `bulkWrite`                                          | `ReadingsWriter.insertBatch`, `DevicesService.recordLastSeen` |
 | A unique key beside a time series, which can't have one                                      | `ReadingsWriter.claimKeys`                                    |
+| Idempotent writes of at-least-once input: upsert by the producer's id                        | `AnalyticsService.saveRoomStats`/`saveAlert`                  |
 | `.lean()` and projections on read paths                                                      | `devices.service.ts`, `readings.service.ts`                   |
 
 Look inside with `docker compose exec mongo mongosh sensorgrid`, then for example `db.readings.find().limit(3)` and `db.readings.getIndexes()`. To see whether the index is used: `db.readings.find({"meta.deviceId": "<eurid>"}).sort({ts:-1}).explain("executionStats")`.
@@ -360,14 +444,15 @@ Look inside with `docker compose exec mongo mongosh sensorgrid`, then for exampl
 4. **Cache invalidation.** Deleting a device leaves it in the ingest cache for 30 s. Fix that with `@nestjs/event-emitter` (`device.deleted` → evict).
 5. **Rollups.** Fill a `readings_hourly` collection with `$merge` from a scheduled job (`@nestjs/schedule`) and use it in `series` for ranges over 2 days. Compare `explain()` before and after.
 6. **Webhooks.** Let a tenant register a URL and a threshold (for example `co2Ppm > 1000`) and POST when it's crossed. Sign the body with HMAC and retry with backoff.
-7. **A log partitioned by device.** Put Redpanda between MQTT and the processor, keyed by EURID, and commit offsets only after the insert. In-memory dedupe then stays exact with several instances (bench section 6 shows why it doesn't with an MQTT shared subscription).
+7. **Dedupe in memory on Kafka.** The Kafka path keys telegrams by EURID, so all copies of one device's telegrams reach the same instance, and `INGEST_DEDUPE=memory` could replace the MongoDB key (bench section 6 shows why it can't with an MQTT shared subscription). Try it with three ingest pods. What happens to the window during a rebalance?
 8. **Sharding.** If `readings` were sharded, what would the shard key be, and why not `ts` alone?
 9. **Load.** Run `bun run demo:sim 2000` and watch `/ingest/stats`. What breaks first: the broker, Node's event loop, or MongoDB? Measure before changing anything.
 
 ## Not done on purpose
 
 - No user accounts: one API key per tenant, stored as a SHA-256 hash.
-- No MQTT auth or TLS on Mosquitto. RabbitMQ has a dev user, but no TLS either.
+- No MQTT auth or TLS on Mosquitto. RabbitMQ has a dev user, but no TLS either. Kafka has neither auth nor TLS (SASL/SCRAM and TLS listeners, plus ACLs per client, in production).
+- One Kafka node, replication factor 1. Production runs three brokers with `min.insync.replicas=2`, so `acks=all` survives losing one.
 - Acknowledged on receipt by default, so a crash loses the batch buffer (`INGEST_ACK=after-write` and bench section 5).
 - Duplicates from several gateways are kept unless `INGEST_DEDUPE` is set (bench section 6).
 - The landing-mode compactor runs on every instance; a real deployment needs a lock.

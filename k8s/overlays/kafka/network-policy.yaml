@@ -1,0 +1,84 @@
+# This overlay's workloads, on top of k8s/base/network-policy.yaml (default deny both
+# ways, DNS allowed). Who may reach Kafka, the MQTT broker and Flink, and what they reach.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kafka
+spec:
+  podSelector:
+    matchLabels: { app: kafka }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app: sensorgrid-ingest } }
+        - podSelector: { matchLabels: { app: mqtt-kafka-bridge } }
+        - podSelector: { matchLabels: { app: flink } }
+        - podSelector: { matchLabels: { app: kafka-topics } }
+        - podSelector: { matchLabels: { app: kafka } }
+      ports: [{ port: 9092 }]
+    - from: [{ podSelector: { matchLabels: { app: kafka } } }]
+      ports: [{ port: 9093 }] # the controller, to itself
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: kafka } } }]
+      ports: [{ port: 9092 }, { port: 9093 }]
+---
+# Gateways reach the broker; it reaches nothing.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mosquitto
+spec:
+  podSelector:
+    matchLabels: { app: mosquitto }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports: [{ port: 1883 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mqtt-kafka-bridge
+spec:
+  podSelector:
+    matchLabels: { app: mqtt-kafka-bridge }
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: mosquitto } } }]
+      ports: [{ port: 1883 }]
+    - to: [{ podSelector: { matchLabels: { app: kafka } } }]
+      ports: [{ port: 9092 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kafka-topics
+spec:
+  podSelector:
+    matchLabels: { app: kafka-topics }
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: kafka } } }]
+      ports: [{ port: 9092 }]
+---
+# JobManager and TaskManagers talk to each other and to Kafka. Kubernetes HA needs the
+# API server: k3s serves it on the node, port 6443, which no pod selector can name, so
+# this rule allows that port to any address (the ClusterIP 10.43.0.1:443 is rewritten to
+# it before the policy applies).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: flink
+spec:
+  podSelector:
+    matchLabels: { app: flink }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: flink } } }]
+      ports: [{ port: 6121 }, { port: 6122 }, { port: 6123 }, { port: 6124 }]
+    - ports: [{ port: 8081 }] # web UI and REST
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: flink } } }]
+      ports: [{ port: 6121 }, { port: 6122 }, { port: 6123 }, { port: 6124 }]
+    - to: [{ podSelector: { matchLabels: { app: kafka } } }]
+      ports: [{ port: 9092 }]
+    - ports: [{ port: 6443 }]
