@@ -423,12 +423,15 @@ At low rates a reading waits for the flush window. At 3,000/s the bridge, which 
 
 The drain benchmark also found a bug: with publishing on, batches of thousands of telegrams came mostly from one partition's devices, and keyed the same way their readings all went to one readings partition, a record batch over Kafka's 1 MB limit, refused on every redelivery. The publisher now sends at most 512 KB per request (write-up, section 7.2).
 
+**Without Mosquitto and the bridge.** [mqtt-kafka-ingress](https://github.com/dzulfikar08/mqtt-kafka-ingress), a separate Rust project, takes the gateways' MQTT itself and acknowledges each publish once Kafka has it, writing the same records as the bridge. `latency --ingress <binary>` runs the test above with it instead, and also measures publish → telegram readable in Kafka (the front door alone). Against Mosquitto with 1,000 in flight plus the bridge, both stayed at single-digit millisecond medians up to 40,000/s; the ingress used 0.07 to 0.11 cores, the bridge and Mosquitto 0.13 to 0.15 at 3,000/s and 0.48 to 0.69 at 40,000/s. Its README has the table.
+
 ### Kafka or RabbitMQ for this
 
 A queue forgets a telegram once it's acked. A log keeps it for a week, so a new consumer group (Flink, a ClickHouse loader, a fix replaying last Tuesday) reads the same history on its own, and one device's telegrams stay in order on one partition. The price: more to run (Kafka, a bridge, Flink's JobManager and TaskManager), parallelism capped by the partition count, no per-message retry or dead-letter queue (a failure stops the partition until it's fixed), and no MQTT built in.
 
 ### Not done here
 
+- The bridge and the readings publisher partition keys with `@platformatic/kafka`'s default, `murmur2(key) >>> 0`, not Kafka's Java client's `murmur2(key) & 0x7fffffff`: 479 of the lab's 1,000 device ids land on a different partition. Harmless while only these two write their topics; a Java or Kafka Streams producer (or the Rust ingress above) writing the same topic would split a device's telegrams over two partitions. `compatibilityPartitioner` fixes it, but moves those devices once.
 - One Kafka node, replication factor 1. Production: three brokers, `min.insync.replicas=2`, so `acks=all` survives losing one.
 - No auth or TLS on Kafka or Mosquitto (SASL/SCRAM or mTLS with ACLs per client in production).
 - Flink checkpoints on a local volume, one TaskManager, and no HA in compose. Production: object storage (S3) and the Flink Kubernetes Operator.
