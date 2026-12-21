@@ -90,6 +90,17 @@ function cpuSecs(pid: number): number {
   return secs + (parts[3] ?? 0) * 86400 + Number(`0.${frac ?? 0}`);
 }
 
+// CPU seconds a Docker container has used, from its cgroup (v2).
+function containerCpuSecs(name: string): number {
+  const stat = execFileSync('docker', [
+    'exec',
+    name,
+    'cat',
+    '/sys/fs/cgroup/cpu.stat',
+  ]).toString();
+  return Number(/usage_usec (\d+)/.exec(stat)?.[1] ?? 0) / 1e6;
+}
+
 // A clean database with one tenant and its devices, written directly.
 async function setup() {
   const client = await new mongoose.mongo.MongoClient(MONGO).connect();
@@ -381,19 +392,38 @@ async function latency() {
     INGEST_FLUSH_MS: flushMs,
     KAFKA_INGEST_GROUP: `${run}-ingest`,
   });
-  const bridge = spawn('node', ['dist/bridge.js'], {
-    env: {
-      ...process.env,
-      ...kafka,
-      PORT: '3199',
-      MQTT_URL: MQTT_URL,
-      MQTT_CLIENT_ID: `${run}-bridge`,
-      MQTT_SHARE_GROUP: run,
-      LOG_FORMAT: 'json',
-    },
-    stdio: ['ignore', 'ignore', 'inherit'],
-  });
-  // Both up: the ingest answers, the bridge is connected to MQTT.
+  // --ingress <binary>: mqtt-kafka-ingress (a separate repo) replaces Mosquitto and the
+  // bridge: gateways publish to it, and it acks each telegram once Kafka has it.
+  const ingress = arg('ingress', '');
+  const bridge = ingress
+    ? spawn(ingress, [], {
+        env: {
+          ...process.env,
+          KAFKA_BROKERS: BROKERS.join(','),
+          ROUTES: `gateways/+/telegrams=${telegrams}`,
+          KEY_FROM: 'json:senderId',
+          KEY_UPPERCASE: 'true',
+          KEY_HEX_LEN: '8',
+          HEADERS: 'gateway=topic:1',
+          LISTEN: '127.0.0.1:1895',
+          HTTP_LISTEN: '127.0.0.1:3199',
+        },
+        stdio: ['ignore', 'ignore', 'inherit'],
+      })
+    : spawn('node', ['dist/bridge.js'], {
+        env: {
+          ...process.env,
+          ...kafka,
+          PORT: '3199',
+          MQTT_URL: MQTT_URL,
+          MQTT_CLIENT_ID: `${run}-bridge`,
+          MQTT_SHARE_GROUP: run,
+          LOG_FORMAT: 'json',
+        },
+        stdio: ['ignore', 'ignore', 'inherit'],
+      });
+  const gatewayUrl = ingress ? 'mqtt://127.0.0.1:1895' : MQTT_URL;
+  // Both up: the ingest answers, the bridge (or ingress) is ready.
   for (;;) {
     const ok = await Promise.all([
       stats(3100),
@@ -414,23 +444,40 @@ async function latency() {
     deserializers: stringDeserializers,
   });
   const stream = await consumer.consume({
-    topics: [readings],
+    topics: [readings, telegrams],
     mode: MessagesStreamModes.EARLIEST,
     maxWaitTime: 100,
   });
   const sentAt = new Map<string, number>(); // device|ts -> publish time
   const lat: number[] = [];
+  // publish -> read back from the telegrams topic: the front door alone (broker and
+  // bridge, or the ingress), plus one fetch.
+  const front: number[] = [];
   const reading = (async () => {
     for await (const msg of stream) {
+      if (msg.topic === telegrams) {
+        const t = JSON.parse(msg.value) as {
+          senderId: string;
+          receivedAt: string;
+        };
+        const at = sentAt.get(`${t.senderId}|${Date.parse(t.receivedAt)}`);
+        // Read on this host's clock: Kafka's own timestamps come from the Docker VM's,
+        // which was found about 140 ms apart.
+        if (at !== undefined) front.push(Date.now() - at);
+        continue;
+      }
       const r = JSON.parse(msg.value) as { deviceId: string; ts: number };
       const t = sentAt.get(`${r.deviceId}|${r.ts}`);
       if (t !== undefined) lat.push(Number(msg.timestamp) - t);
     }
   })();
 
-  const gw = connect(MQTT_URL, { clientId: `${run}-gw` });
+  const gw = connect(gatewayUrl, { clientId: `${run}-gw` });
   await new Promise((r) => gw.once('connect', r));
   const total = rate * seconds;
+  const container = arg('mqtt-container', '');
+  const cpu0 = cpuSecs(bridge.pid!);
+  const broker0 = container ? containerCpuSecs(container) : 0;
   const start = performance.now();
   let k = 0;
   // Every 10 ms, publish what's due: an even rate, not bursts once a second.
@@ -454,6 +501,10 @@ async function latency() {
     await sleep(10);
   }
   const sendSecs = (performance.now() - start) / 1000;
+  const frontCpu = cpuSecs(bridge.pid!) - cpu0;
+  const brokerCpu = container
+    ? containerCpuSecs(container) - broker0
+    : undefined;
   const deadline = Date.now() + 60_000;
   while (lat.length < total && Date.now() < deadline) await sleep(200);
   await gw.endAsync();
@@ -464,22 +515,39 @@ async function latency() {
   await Promise.all([stop(app), stop(bridge)]);
   await deleteTopics([telegrams, readings]);
   await db.close();
-  await wipeSession(`${run}-bridge`);
+  if (!ingress) await wipeSession(`${run}-bridge`);
 
-  const sorted = [...lat].sort((a, b) => a - b);
-  const pct = (p: number) =>
-    sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))];
+  const pcts = (xs: number[]) => {
+    const sorted = [...xs].sort((a, b) => a - b);
+    const pct = (p: number) =>
+      sorted[
+        Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))
+      ];
+    return { p50: pct(50), p90: pct(90), p99: pct(99), max: sorted.at(-1) };
+  };
   record({
     test: 'latency',
     rate,
     seconds,
     flushMs: Number(flushMs),
-    mqtt: MQTT_URL === env.MQTT_URL ? 'compose (20 in flight)' : MQTT_URL,
+    mqtt: ingress
+      ? 'mqtt-kafka-ingress'
+      : MQTT_URL === env.MQTT_URL
+        ? 'compose (20 in flight)'
+        : MQTT_URL,
+    ingressKafkaConfig: ingress ? process.env.KAFKA_CONFIG : undefined,
     sent: total,
     sendPerSec: Math.round(total / sendSecs),
     seen: lat.length,
     stored: s?.stored,
-    ms: { p50: pct(50), p90: pct(90), p99: pct(99), max: sorted.at(-1) },
+    ms: pcts(lat),
+    frontSeen: front.length,
+    frontMs: pcts(front),
+    // CPU while sending: the bridge or ingress process, plus the broker's container
+    // (--mqtt-container) on the bridge path.
+    frontCores: +(frontCpu / sendSecs).toFixed(2),
+    brokerCores:
+      brokerCpu === undefined ? undefined : +(brokerCpu / sendSecs).toFixed(2),
   });
 }
 
