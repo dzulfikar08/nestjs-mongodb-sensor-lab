@@ -17,7 +17,7 @@ resources:
 patches:
   # RabbitMQ reads its definitions only at start, and a sealed Secret's name has no
   # content hash. Bump this when you reseal rabbitmq-definitions; Argo CD then rolls the pod.
-  - target: { kind: StatefulSet, name: rabbitmq }
+  - target: {kind: StatefulSet, name: rabbitmq}
     patch: |-
       - op: add
         path: /spec/template/metadata/annotations
@@ -28,4 +28,5 @@ images:
   # roll back, revert that commit.
   - name: sensorgrid
     newName: ghcr.io/dzulfikar08/nestjs-mongodb-sensor-lab
-    newTag: e2fe2d05da1c59134dc4dabfb4e62ab80943cffa
+    newTag: d01cdf404faaa76e6d5f7780a7cb1a073164363a
+    digest: sha256:60d9c58e45f5f8c1728d36e1037e1abe0602e8e36536bf7ac8a8bd035f2603c5
