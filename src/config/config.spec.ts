@@ -55,14 +55,14 @@ describe('ingest config', () => {
     expect(() => load({ INGEST_SOURCE: 'nats' })).toThrow();
   });
 
-  it('prefetches two batches by default', () => {
+  it('prefetches ten batches by default', () => {
     const c = load({
       INGEST_SOURCE: 'amqp',
       AMQP_URL: 'amqp://u:p@h:5672',
       INGEST_BATCH: '200',
     });
     expect(c.amqpQueue).toBe('sensorgrid.telegrams');
-    expect(c.amqpPrefetch).toBe(400);
+    expect(c.amqpPrefetch).toBe(2000);
     expect(
       load({
         INGEST_SOURCE: 'amqp',

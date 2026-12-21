@@ -137,7 +137,7 @@ Read once at startup and validated: a bad value stops the app with a message ins
 | `INGEST_MODE`, `COMPACT_MS`                     | `direct`, `0`                                 | `landing`: write to a plain collection and compact into the time series                  |
 | `INGEST_SOURCE`                                 | `mqtt`                                        | `amqp`: a RabbitMQ queue ("RabbitMQ ingest"); `kafka`: a Kafka topic ("Kafka and Flink") |
 | `AMQP_URL`                                      | unset                                         | required with `amqp`                                                                     |
-| `AMQP_QUEUE`, `AMQP_PREFETCH`                   | `sensorgrid.telegrams`, 2 × `INGEST_BATCH`    | the queue, and how many unacked telegrams a consumer holds                               |
+| `AMQP_QUEUE`, `AMQP_PREFETCH`                   | `sensorgrid.telegrams`, 10 × `INGEST_BATCH`   | the queue, and how many unacked telegrams a consumer holds                               |
 | `KAFKA_BROKERS`                                 | unset                                         | comma-separated; required with `kafka` or `KAFKA_RESULTS=1`                              |
 | `KAFKA_TELEGRAMS_TOPIC`, `KAFKA_READINGS_TOPIC` | `sensorgrid.telegrams`, `sensorgrid.readings` | readings are published for Flink; an empty value turns that off                          |
 | `KAFKA_ROOM_STATS_TOPIC`, `KAFKA_ALERTS_TOPIC`  | `sensorgrid.room-stats`, `sensorgrid.alerts`  | the Flink job's results                                                                  |
@@ -188,7 +188,7 @@ Why a queue:
 
   Through `amq.topic`, each telegram keeps its routing key and so its gateway. "Move messages" sends them straight to a queue, so the routing key becomes the queue's name, and the consumer then reads the gateway from the `x-death` header. On k3s, all 30 were stored after the replay (27 readings, as many as the simulator's count of distinct readings).
 
-- **`AMQP_PREFETCH` must be at least the batch size.** Telegrams stay unacked until their batch is written, so with a prefetch below `INGEST_BATCH` a batch never fills: every flush waits `INGEST_FLUSH_MS`, and throughput is capped at prefetch per flush window. The default is two batches, so the next batch fills while one is being written.
+- **`AMQP_PREFETCH` must be at least the batch size.** Telegrams stay unacked until their batch is written, so with a prefetch below `INGEST_BATCH` a batch never fills: every flush waits `INGEST_FLUSH_MS`, and throughput is capped at prefetch per flush window. The default is ten batches, so the next batch fills while one is being written, and grows large enough for MongoDB to group several readings per device (measured below).
 
 Checked in the home lab: `kill -9` of the app while 200 telegrams/s were arriving lost nothing (5,843 readings sent, 5,843 stored). A graceful stop (SIGTERM) stops consuming, writes the last batch, acks it, and only then closes. One detail found doing this: on a quorum queue, acks sent just before the channel closes can be lost, and those telegrams come back as duplicates (67 of 100 in a test). So shutdown makes one round trip (`checkQueue`) after the last acks. Copies still happen when a crash lands between the insert and the acks; `INGEST_DEDUPE=key` drops them.
 
@@ -196,15 +196,15 @@ The costs: one more broker to run and watch, and a hop per telegram. A quorum qu
 
 **Backlog drain** (`bun scripts/bench-kafka.ts drain --source amqp`, same method and machine as the Kafka benchmarks below; 200,000 telegrams from 1,000 devices published over the MQTT plugin, then one ingest process; raw results in `docs/results/kafka.jsonl`). The MQTT drain, run in the same session, did 70,225 to 72,595/s.
 
-| `AMQP_PREFETCH`                | Quorum queue (telegrams/s)                              | Classic queue    | Readings per MongoDB commit |
-| ------------------------------ | ------------------------------------------------------- | ---------------- | --------------------------: |
-| 1,000 (2 batches, the default) | 15,610 to 17,662 (6 runs)                               | 16,998 to 17,878 |                           1 |
-| 5,000                          | 34,716 to 45,600 (6 runs)                               | 32,552 to 35,855 |                         2–3 |
-| 10,000                         | 48,031 to 60,588                                        |                  |                           4 |
-| 20,000                         | 21,358 to 29,032 in 7 of 10 runs, 57,988 to 71,788 in 3 | 45,652 to 50,659 |                         4–8 |
-| 5,000, 3 ingest processes      | 51,335 / 54,735 (0.28 to 0.32 cores each)               |                  |                           2 |
+| `AMQP_PREFETCH`                    | Quorum queue (telegrams/s)                              | Classic queue    | Readings per MongoDB commit |
+| ---------------------------------- | ------------------------------------------------------- | ---------------- | --------------------------: |
+| 1,000 (2 batches, the old default) | 15,610 to 17,662 (6 runs)                               | 16,998 to 17,878 |                           1 |
+| 5,000 (10 batches, the default)    | 34,716 to 45,600 (6 runs)                               | 32,552 to 35,855 |                         2–3 |
+| 10,000                             | 48,031 to 60,588                                        |                  |                           4 |
+| 20,000                             | 21,358 to 29,032 in 7 of 10 runs, 57,988 to 71,788 in 3 | 45,652 to 50,659 |                         4–8 |
+| 5,000, 3 ingest processes          | 51,335 / 54,735 (0.28 to 0.32 cores each)               |                  |                           2 |
 
-The prefetch caps the batch exactly as `KAFKA_IN_FLIGHT` does on the Kafka path: with the default, every batch is the configured 500 telegrams, one reading per device bucket. At 20,000 the quorum queue sometimes delivered the first 20,000, then 1 to 4 telegrams a second for about 6 s after they were all acked, then resumed at full speed; the classic queue never did in these runs. Not explained yet. The default is unchanged (this is the production path); raising it trades speed for more redelivered duplicates after a crash.
+The prefetch caps the batch exactly as `KAFKA_IN_FLIGHT` does on the Kafka path: with the default, every batch is the configured 500 telegrams, one reading per device bucket. At 20,000 the quorum queue sometimes delivered the first 20,000, then 1 to 4 telegrams a second for about 6 s after they were all acked, then resumed at full speed; the classic queue never did in these runs. Not explained yet. So the default is now 10 batches (5,000), not 20. The price is more redelivered duplicates after a crash, which `INGEST_DEDUPE=key` (set in Kubernetes) drops.
 
 ## Kafka and Flink (`INGEST_SOURCE=kafka`)
 
@@ -423,7 +423,7 @@ At low rates a reading waits for the flush window. At 3,000/s the bridge, which 
 
 The drain benchmark also found a bug: with publishing on, batches of thousands of telegrams came mostly from one partition's devices, and keyed the same way their readings all went to one readings partition, a record batch over Kafka's 1 MB limit, refused on every redelivery. The publisher now sends at most 512 KB per request (write-up, section 7.2).
 
-**Without Mosquitto and the bridge.** [mqtt-kafka-ingress](https://github.com/dzulfikar08/mqtt-kafka-ingress), a separate Rust project, takes the gateways' MQTT itself and acknowledges each publish once Kafka has it, writing the same records as the bridge. `latency --ingress <binary>` runs the test above with it instead, and also measures publish → telegram readable in Kafka (the front door alone). Against Mosquitto with 1,000 in flight plus the bridge, both stayed at single-digit millisecond medians up to 40,000/s; the ingress used 0.07 to 0.11 cores, the bridge and Mosquitto 0.13 to 0.15 at 3,000/s and 0.48 to 0.69 at 40,000/s. Its README has the table.
+**Without Mosquitto and the bridge.** [mqtt-kafka-ingress](https://github.com/dzulfikar08/mqtt-kafka-ingress), a separate Rust project, takes the gateways' MQTT itself and acknowledges each publish once Kafka has it, writing the same records as the bridge, on the same partitions (both use Kafka's Java partitioner, murmur2 with the sign bit cleared; the bridge used to keep the sign bit, which put 479 of the 1,000 lab devices elsewhere). `latency --ingress <binary>` runs the test above with it instead, and also measures publish → telegram readable in Kafka (the front door alone). Against Mosquitto with 1,000 in flight plus the bridge, both stayed at single-digit millisecond medians up to 40,000/s; the ingress used 0.07 to 0.11 cores, the bridge and Mosquitto 0.13 to 0.15 at 3,000/s and 0.48 to 0.69 at 40,000/s. Its README has the table.
 
 ### Kafka or RabbitMQ for this
 
@@ -431,7 +431,6 @@ A queue forgets a telegram once it's acked. A log keeps it for a week, so a new 
 
 ### Not done here
 
-- The bridge and the readings publisher partition keys with `@platformatic/kafka`'s default, `murmur2(key) >>> 0`, not Kafka's Java client's `murmur2(key) & 0x7fffffff`: 479 of the lab's 1,000 device ids land on a different partition. Harmless while only these two write their topics; a Java or Kafka Streams producer (or the Rust ingress above) writing the same topic would split a device's telegrams over two partitions. `compatibilityPartitioner` fixes it, but moves those devices once.
 - One Kafka node, replication factor 1. Production: three brokers, `min.insync.replicas=2`, so `acks=all` survives losing one.
 - No auth or TLS on Kafka or Mosquitto (SASL/SCRAM or mTLS with ACLs per client in production).
 - Flink checkpoints on a local volume, one TaskManager, and no HA in compose. Production: object storage (S3) and the Flink Kubernetes Operator.

@@ -1,4 +1,5 @@
 import {
+  compatibilityPartitioner,
   Consumer,
   MessagesStreamFallbackModes,
   MessagesStreamModes,
@@ -16,6 +17,18 @@ import { errorDetail } from './errors.js';
 
 const asIs: Serializer<Buffer> = (data) => data;
 
+// Kafka's Java client partitioner: murmur2 of the key with the sign bit cleared. The
+// library's default keeps the sign bit (murmur2 >>> 0), which put 479 of the lab's
+// 1,000 device ids on a different partition than a Java, Kafka Streams or librdkafka
+// (murmur2_random) producer would, splitting a device over two partitions if they
+// ever write the same topic. Unkeyed messages still go round robin.
+let unkeyed = 0;
+export function javaPartitioner(key: Buffer | undefined): number {
+  return key
+    ? compatibilityPartitioner({} as never, key)
+    : unkeyed++ & 0x7fffffff;
+}
+
 // String keys and headers, Buffer values (sent as they are).
 // Idempotent with acks from every in-sync replica: a retried send can't write a
 // message twice, and an acknowledged one survives a broker loss (with replicas). The
@@ -27,6 +40,7 @@ export function createProducer(config: KafkaConfig, clientId: string) {
     idempotent: true,
     acks: ProduceAcks.ALL,
     linger: 5,
+    partitioner: (_message, key) => javaPartitioner(key),
     // Topics are created on purpose (README "Kafka and Flink"), not by a typo.
     autocreateTopics: false,
     serializers: {
