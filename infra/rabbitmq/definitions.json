@@ -5,17 +5,56 @@
       "name": "sensorgrid",
       "password_hash": "JTQ0VJAuuifw53TMeCknC3i57ZsY8NNDbUBh7cRxslweywQe",
       "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    },
+    {
+      "name": "gateway",
+      "password_hash": "PWNo8+Q0l1pipDndwvgMeXOJxVET/AypAT6gr9S9nxPc7kg/",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    },
+    {
+      "name": "admin",
+      "password_hash": "nVvnozOEQABtmQJKqCKTNZY0uXKSSit3JaMagdcV5Qaok8Ip",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
       "tags": ["administrator"]
     }
   ],
-  "vhosts": [{ "name": "/" }],
+  "vhosts": [
+    {
+      "name": "/"
+    }
+  ],
   "permissions": [
     {
       "user": "sensorgrid",
       "vhost": "/",
+      "configure": "^$",
+      "write": "^$",
+      "read": "^sensorgrid\\.telegrams$"
+    },
+    {
+      "user": "gateway",
+      "vhost": "/",
+      "configure": "^$",
+      "write": "^amq\\.topic$",
+      "read": "^$"
+    },
+    {
+      "user": "admin",
+      "vhost": "/",
       "configure": ".*",
       "write": ".*",
       "read": ".*"
+    }
+  ],
+  "topic_permissions": [
+    {
+      "user": "gateway",
+      "vhost": "/",
+      "exchange": "amq.topic",
+      "write": "^gateways\\.[^.]+\\.telegrams$",
+      "read": "^$"
     }
   ],
   "exchanges": [
@@ -46,7 +85,9 @@
       "vhost": "/",
       "durable": true,
       "auto_delete": false,
-      "arguments": { "x-queue-type": "classic" }
+      "arguments": {
+        "x-queue-type": "classic"
+      }
     }
   ],
   "bindings": [

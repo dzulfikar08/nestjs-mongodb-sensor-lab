@@ -17,10 +17,10 @@ jobs:
         image: mongo:8
         ports: ['27017:27017']
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json # packageManager
       - run: bun install --frozen-lockfile
@@ -38,12 +38,12 @@ jobs:
     name: Secret and dependency scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0 # gitleaks scans the whole history
           persist-credentials: false
       # Known vulnerabilities in what ships (runtime dependencies).
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
@@ -72,7 +72,7 @@ jobs:
         image: mongo:8
         ports: ['27017:27017']
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       - name: Build the image
@@ -80,9 +80,19 @@ jobs:
       - name: The image starts and reaches MongoDB (API only)
         run: |
           docker run -d --name sg --network host \
-            -e MONGODB_URI=mongodb://127.0.0.1:27017/sensorgrid_ci -e ADMIN_TOKEN=ci sensorgrid:ci
+            -e MONGODB_URI=mongodb://127.0.0.1:27017/sensorgrid_ci \
+            -e ADMIN_TOKEN=ci-token-at-least-32-characters-long sensorgrid:ci
           for i in $(seq 1 30); do curl -sf localhost:3000/ready && exit 0; sleep 1; done
           docker logs sg; exit 1
+      # Known vulnerabilities in the image (Alpine packages, Bun, node_modules), with Grype.
+      # Fails on high or critical ones that have a fix, so a release never ships them.
+      - name: Scan the image
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: sensorgrid:ci
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
       # Pinned release with a checksum, like gitleaks below.
       - name: Install kubeconform
         env:
@@ -119,10 +129,11 @@ jobs:
     permissions:
       contents: write # the deploy commit
       packages: write # GHCR
+      id-token: write # keyless cosign signature (GitHub's OIDC token)
     env:
       IMAGE: ghcr.io/${{ github.repository }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: main # the deploy commit goes on top of the newest main
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -132,6 +143,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push (linux/amd64, linux/arm64)
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -145,12 +157,21 @@ jobs:
           sbom: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      # Keyless: the signature says "built by this repo's workflow on main", recorded in
+      # Sigstore's transparency log. README "Verifying an image" shows the check.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
       - name: Deploy commit (k8s/overlays/prod uses the new image)
         env:
           SHA: ${{ github.sha }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           # newName too, so the image follows the repo's name (GHCR names it after the repo).
-          yq -i '(.images[] | select(.name == "sensorgrid")) |= (.newName = strenv(IMAGE) | .newTag = strenv(SHA))' k8s/overlays/prod/kustomization.yaml
+          # The digest pins the exact image that was scanned and signed; the tag is for people.
+          yq -i '(.images[] | select(.name == "sensorgrid")) |= (.newName = strenv(IMAGE) | .newTag = strenv(SHA) | .digest = strenv(DIGEST))' k8s/overlays/prod/kustomization.yaml
           git diff --quiet && { echo "already deployed"; exit 0; }
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'

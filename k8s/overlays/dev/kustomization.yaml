@@ -7,11 +7,12 @@ namespace: sensorgrid-dev
 resources:
   - namespace.yaml
   - ../../base
-  - ../../../infra # rabbitmq-definitions (user sensorgrid / sensorgrid)
+  - ../../../infra # rabbitmq-definitions (users sensorgrid, gateway, admin; password = name)
 secretGenerator:
   - name: sensorgrid-env
     literals:
-      - ADMIN_TOKEN=change-me
+      # 32+ characters: the image runs with NODE_ENV=production. A lab value, not a secret.
+      - ADMIN_TOKEN=dev-admin-token-for-the-k8s-lab-only
       - MONGODB_URI=mongodb://sensorgrid:sensorgrid@mongo-0.mongo:27017/sensorgrid
       - AMQP_URL=amqp://sensorgrid:sensorgrid@rabbitmq:5672
   - name: mongo-credentials

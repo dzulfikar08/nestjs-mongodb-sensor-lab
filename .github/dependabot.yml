@@ -1,0 +1,17 @@
+# Weekly update PRs, grouped so each ecosystem is one PR. CI (tests, audit, image scan)
+# runs on each; merging one to main deploys it like any other commit.
+version: 2
+updates:
+  - package-ecosystem: bun
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      dependencies: { patterns: ['*'] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      actions: { patterns: ['*'] }
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: weekly }

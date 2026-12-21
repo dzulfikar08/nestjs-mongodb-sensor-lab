@@ -20,8 +20,12 @@ spec:
       # SIGTERM runs Nest's shutdown hooks: stop consuming, write the last batch (at most
       # INGEST_FLUSH_MS old), ack it, close. Seconds, not 30; the rest is margin.
       terminationGracePeriodSeconds: 30
+      # Pod Security "restricted" (the namespace enforces it). No service account token:
+      # nothing here talks to the Kubernetes API.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: ingest
           image: sensorgrid
@@ -39,6 +43,7 @@ spec:
             - name: MONGODB_URI
               valueFrom:
                 { secretKeyRef: { name: sensorgrid-env, key: MONGODB_URI } }
+            - { name: LOG_FORMAT, value: json }
           resources:
             requests: { cpu: 100m, memory: 192Mi }
             limits: { memory: 512Mi }

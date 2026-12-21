@@ -1,7 +1,8 @@
 # One RabbitMQ node with the MQTT plugin: gateways publish MQTT to :1883, the ingest pods
 # consume the quorum queue sensorgrid.telegrams over AMQP (:5672). Config, plugins and
 # definitions come from infra/rabbitmq/ (see its kustomization.yaml); the definitions,
-# which hold the user's password hash, from the rabbitmq-definitions Secret.
+# which hold the users' password hashes, from the rabbitmq-definitions Secret. Users and
+# their rights: infra/rabbitmq/rabbitmq.conf. RabbitMQ reads definitions only at start.
 # Still a single node (a quorum queue wants three) and no TLS.
 apiVersion: v1
 kind: Service
@@ -28,6 +29,34 @@ spec:
       labels: { app: rabbitmq }
     spec:
       terminationGracePeriodSeconds: 60
+      # Pod Security "restricted": the image's rabbitmq user (100:101) from the start.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        fsGroup: 101
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # fsGroup makes the volume's files group-readable, and Erlang refuses to start
+        # with a cookie anyone but its owner can read.
+        - name: cookie-permissions
+          image: rabbitmq:4.2.9-management-alpine@sha256:3c183621981f7b5535650833a7bb7abf79fcce7dec753bf31ff7d1d221fce2c2
+          command:
+            [
+              sh,
+              -c,
+              'f=/var/lib/rabbitmq/.erlang.cookie; [ ! -e "$f" ] || chmod 600 "$f"',
+            ]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/rabbitmq }
       containers:
         - name: rabbitmq
           image: rabbitmq:4.2.9-management-alpine@sha256:3c183621981f7b5535650833a7bb7abf79fcce7dec753bf31ff7d1d221fce2c2
@@ -35,6 +64,9 @@ spec:
             - { name: amqp, containerPort: 5672 }
             - { name: mqtt, containerPort: 1883 }
             - { name: management, containerPort: 15672 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           resources:
             requests: { cpu: 200m, memory: 512Mi }
             limits: { memory: 1Gi }

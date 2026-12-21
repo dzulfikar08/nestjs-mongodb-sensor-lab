@@ -1,7 +1,7 @@
 // Pretends to be gateways: publishes radio-sensor telegrams for the devices in
 // .demo.json. Usage: bun scripts/simulate.ts [telegramsPerSecond=20] [seconds=0 (forever)]
 // Publishes to MQTT_URL from .env; SIM_MQTT_URL overrides it, e.g. RabbitMQ's MQTT plugin:
-// SIM_MQTT_URL=mqtt://sensorgrid:sensorgrid@127.0.0.1:1886 bun run demo:sim 50
+// SIM_MQTT_URL=mqtt://gateway:gateway@127.0.0.1:1886 bun run demo:sim 50
 // Also sends a few unknown-device, teach-in and garbage telegrams, like a real radio does.
 import { readFileSync } from 'node:fs';
 import { connect } from 'mqtt';

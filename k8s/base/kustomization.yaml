@@ -10,6 +10,7 @@ labels:
   - pairs: { app.kubernetes.io/part-of: sensorgrid }
 resources:
   - mongo.yaml
+  - mongo-backup.yaml
   - rabbitmq.yaml
   - api.yaml
   - ingest.yaml

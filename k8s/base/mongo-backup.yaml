@@ -1,0 +1,90 @@
+# Nightly logical backup: mongodump of the sensorgrid database (time series included)
+# to its own volume, keeping the newest 7. It protects against deleted or corrupted
+# data, not against losing the node: the volume is on the same disk. Copy the archives
+# off the node (or point this at object storage) for that.
+#
+# Restore (into the running MongoDB, replacing what's there):
+#   kubectl -n sensorgrid exec -i mongo-0 -- sh -c 'mongorestore -u "$MONGO_INITDB_ROOT_USERNAME" \
+#     -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --archive --gzip --drop' \
+#     < sensorgrid-<time>.archive.gz
+# README "Backups" shows how to copy an archive out of the volume.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mongo-backup
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: { storage: 2Gi }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: mongo-backup
+spec:
+  schedule: '17 2 * * *'
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels: { app: mongo-backup }
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            fsGroup: 999
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: mongodump
+              # The same image as the server, so mongodump matches its version.
+              image: mongo:8.3.18@sha256:34be06c7f5c32c92e765027e9a06b6dd7765906e724a809e3e988155695bf236
+              # The root user: mongodump needs the backup role, which the app's user
+              # doesn't have. The password goes in a config file, not on the command line.
+              env:
+                - name: MONGO_USER
+                  valueFrom:
+                    {
+                      secretKeyRef:
+                        { name: mongo-credentials, key: ROOT_USERNAME },
+                    }
+                - name: MONGO_PASSWORD
+                  valueFrom:
+                    {
+                      secretKeyRef:
+                        { name: mongo-credentials, key: ROOT_PASSWORD },
+                    }
+              command: [sh, -euc]
+              args:
+                - |
+                  printf 'password: "%s"\n' "$MONGO_PASSWORD" > /tmp/mongodump.yaml
+                  f="/backup/sensorgrid-$(date -u +%Y%m%dT%H%M%SZ).archive.gz"
+                  mongodump --host mongo-0.mongo --username "$MONGO_USER" \
+                    --config /tmp/mongodump.yaml --authenticationDatabase admin \
+                    --db sensorgrid --gzip --archive="$f.part"
+                  mv "$f.part" "$f"
+                  ls -1t /backup/sensorgrid-*.archive.gz | tail -n +8 | xargs -r rm -f --
+                  ls -l /backup
+              resources:
+                requests: { cpu: 50m, memory: 64Mi }
+                limits: { memory: 512Mi }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              volumeMounts:
+                - { name: backup, mountPath: /backup }
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - name: backup
+              persistentVolumeClaim: { claimName: mongo-backup }
+            - name: tmp
+              emptyDir: {}

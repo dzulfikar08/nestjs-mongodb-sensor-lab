@@ -1,7 +1,16 @@
-# gitleaks: the default rules, plus one allowlist.
+# gitleaks: the default rules, plus allowlists for what is not a secret.
 [extend]
 useDefault = true
 
 [[allowlists]]
 description = "SealedSecrets: ciphertext only the cluster's Sealed Secrets controller can decrypt (k8s/platform/sealed-secrets)"
 paths = ['''^k8s/overlays/prod/secrets/[^/]+\.yaml$''']
+
+[[allowlists]]
+description = "Local RabbitMQ users: salted hashes of the lab passwords the README prints (each password is the user's name). Production's are sealed."
+paths = ['''^infra/rabbitmq/definitions\.json$''']
+
+[[allowlists]]
+description = "README: the local RabbitMQ admin (admin / admin) in a curl -u against the local management API"
+regexTarget = "line"
+regexes = ['''curl -u admin:admin ''']

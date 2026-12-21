@@ -22,8 +22,12 @@ spec:
       labels: { app: sensorgrid-api }
     spec:
       terminationGracePeriodSeconds: 30
+      # Pod Security "restricted" (the namespace enforces it). No service account token:
+      # nothing here talks to the Kubernetes API.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: api
           image: sensorgrid
@@ -36,6 +40,10 @@ spec:
             - name: MONGODB_URI
               valueFrom:
                 { secretKeyRef: { name: sensorgrid-env, key: MONGODB_URI } }
+            # Per client IP and pod (see app.module.ts); JSON logs, one line per request.
+            - { name: RATE_LIMIT_PER_MIN, value: '600' }
+            - { name: LOG_FORMAT, value: json }
+            - { name: ACCESS_LOG, value: '1' }
           resources:
             requests: { cpu: 50m, memory: 128Mi }
             limits: { memory: 512Mi }

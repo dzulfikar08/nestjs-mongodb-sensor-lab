@@ -11,6 +11,17 @@ resources:
   - secrets/sensorgrid-env.yaml
   - secrets/mongo-credentials.yaml
   - secrets/rabbitmq-definitions.yaml
+  # GATEWAY_PASSWORD and ADMIN_PASSWORD for RabbitMQ (the definitions hold only hashes).
+  # No pod reads it: it's where an operator looks them up.
+  - secrets/rabbitmq-users.yaml
+patches:
+  # RabbitMQ reads its definitions only at start, and a sealed Secret's name has no
+  # content hash. Bump this when you reseal rabbitmq-definitions; Argo CD then rolls the pod.
+  - target: { kind: StatefulSet, name: rabbitmq }
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/annotations
+        value: { sensorgrid/definitions-revision: '2' }
 images:
   # newTag is the commit the image was built from. CI's release job sets it (and newName,
   # GHCR's name for this repo) after each green build of main, in a "deploy:" commit; to

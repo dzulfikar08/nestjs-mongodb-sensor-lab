@@ -23,7 +23,7 @@ services:
       ME_CONFIG_BASICAUTH: 'false'
   # The other ingest path (INGEST_SOURCE=amqp): gateways publish MQTT to RabbitMQ's MQTT
   # plugin, the app consumes a durable queue over AMQP. docker compose --profile rabbitmq up -d
-  # Management UI: http://127.0.0.1:15673 (sensorgrid / sensorgrid).
+  # Management UI: http://127.0.0.1:15673 (admin / admin). Users: infra/rabbitmq/rabbitmq.conf.
   rabbitmq:
     image: rabbitmq:4.2.9-management-alpine@sha256:3c183621981f7b5535650833a7bb7abf79fcce7dec753bf31ff7d1d221fce2c2
     restart: unless-stopped

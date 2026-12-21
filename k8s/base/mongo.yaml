@@ -3,7 +3,8 @@
 # creates the app's user with readWrite on the sensorgrid database only. Both passwords
 # come from the mongo-credentials Secret (dev: generated in overlays/dev; prod: sealed).
 # Changing them later means changing them in MongoDB too: the init runs only once.
-# Still a single node: a real deployment wants a replica set (or Atlas), TLS and backups.
+# Still a single node: a real deployment wants a replica set (or Atlas) and TLS.
+# Backups: mongo-backup.yaml (nightly mongodump to its own volume).
 apiVersion: v1
 kind: Service
 metadata:
@@ -27,11 +28,22 @@ spec:
     metadata:
       labels: { app: mongo }
     spec:
+      # Pod Security "restricted": run as the image's mongodb user from the start (its
+      # entrypoint then skips the root-only chown and gosu step).
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: mongo
           image: mongo:8.3.18@sha256:34be06c7f5c32c92e765027e9a06b6dd7765906e724a809e3e988155695bf236
           securityContext:
             allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           # Small cache: WiredTiger otherwise takes half of the memory it sees.
           args: ['--wiredTigerCacheSizeGB', '0.25']
           env:

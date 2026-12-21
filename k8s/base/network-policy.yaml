@@ -1,15 +1,34 @@
-# Ingress is denied by default; each workload lists who may reach it. k3s enforces
-# NetworkPolicy with its built-in kube-router controller. kubectl port-forward and the
-# kubelet's probes are not affected. Egress is left open (DNS, MongoDB, RabbitMQ).
+# Default deny, both ways: each workload lists who may reach it and what it may reach.
+# k3s enforces NetworkPolicy with its built-in kube-router controller. kubectl
+# port-forward and the kubelet's probes are not affected.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: default-deny-ingress
+  name: default-deny
 spec:
   podSelector: {}
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
 ---
-# The API is what an Ingress or load balancer would expose.
+# Every pod may resolve names (CoreDNS), and nothing else outbound unless listed below.
+# So a compromised pod can't call out to the internet or to other namespaces.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+---
+# The API is what an Ingress or load balancer would expose. It only talks to MongoDB.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -17,10 +36,29 @@ metadata:
 spec:
   podSelector:
     matchLabels: { app: sensorgrid-api }
+  policyTypes: [Ingress, Egress]
   ingress:
     - ports: [{ port: 3000 }]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: mongo } } }]
+      ports: [{ port: 27017 }]
 ---
-# Only the app's pods talk to MongoDB.
+# Ingest pods: nothing reaches them (no Service); they reach MongoDB and RabbitMQ's AMQP.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sensorgrid-ingest
+spec:
+  podSelector:
+    matchLabels: { app: sensorgrid-ingest }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: mongo } } }]
+      ports: [{ port: 27017 }]
+    - to: [{ podSelector: { matchLabels: { app: rabbitmq } } }]
+      ports: [{ port: 5672 }]
+---
+# Only the app's pods and the backup job talk to MongoDB.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -28,10 +66,25 @@ metadata:
 spec:
   podSelector:
     matchLabels: { app: mongo }
+  policyTypes: [Ingress]
   ingress:
     - from:
         - podSelector: { matchLabels: { app: sensorgrid-api } }
         - podSelector: { matchLabels: { app: sensorgrid-ingest } }
+        - podSelector: { matchLabels: { app: mongo-backup } }
+      ports: [{ port: 27017 }]
+---
+# The backup job reaches MongoDB and nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mongo-backup
+spec:
+  podSelector:
+    matchLabels: { app: mongo-backup }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: mongo } } }]
       ports: [{ port: 27017 }]
 ---
 # Gateways publish MQTT from outside the namespace; only ingest pods consume over AMQP.
@@ -43,6 +96,7 @@ metadata:
 spec:
   podSelector:
     matchLabels: { app: rabbitmq }
+  policyTypes: [Ingress]
   ingress:
     - ports: [{ port: 1883 }]
     - from:
