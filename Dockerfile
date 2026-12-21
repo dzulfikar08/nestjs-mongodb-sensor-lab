@@ -4,9 +4,9 @@
 # runtime (a readonly property error), so the image ships dist/ plus node_modules.
 #
 # Multi-arch (CI builds linux/amd64 and linux/arm64; Kiri's k3s node is arm64): every RUN
-# happens on the build machine's own platform ($BUILDPLATFORM), which works because the
-# output is plain JavaScript (no native modules in the runtime dependencies). The final
-# stage only copies, so no emulation is needed for the other architecture.
+# but one happens on the build machine's own platform ($BUILDPLATFORM), which works
+# because the output is plain JavaScript (no native modules in the runtime dependencies).
+# The exception is the final stage's apk upgrade, which CI runs under QEMU for arm64.
 ARG BUN_IMAGE=oven/bun:1.5-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645
 
 FROM --platform=$BUILDPLATFORM ${BUN_IMAGE} AS build
@@ -24,6 +24,10 @@ COPY package.json bun.lock bunfig.toml ./
 RUN bun install --frozen-lockfile --production
 
 FROM ${BUN_IMAGE}
+# The Bun image is built on an Alpine snapshot that falls behind on security fixes
+# (CI's Grype scan found high and critical CVEs in busybox, OpenSSL and zlib). Take the
+# fixed packages; the scan checks the result.
+RUN apk upgrade --no-cache
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json ./
