@@ -28,8 +28,12 @@ export const ingestConfig = registerAs('ingest', () => {
     // Unacknowledged messages RabbitMQ lets this consumer hold. Each one is acked only
     // once its batch is stored, so a prefetch below the batch size means a batch never
     // fills: every flush waits INGEST_FLUSH_MS and throughput is capped at prefetch per
-    // flush window. Two batches' worth lets the next batch fill while one is written.
-    amqpPrefetch: int(process.env, 'AMQP_PREFETCH', 2 * batchSize, 1),
+    // flush window. It also caps how big the next batch grows while one is written, and
+    // so how many readings MongoDB commits per device bucket: measured (README,
+    // "RabbitMQ ingest"), 2 batches drained about 16,000 telegrams/s, 10 batches 34,700
+    // to 45,600, 20 batches 48,000 to 60,000; 40 sometimes stalled the quorum queue. The price: more redelivered
+    // duplicates after a crash (INGEST_DEDUPE=key drops them).
+    amqpPrefetch: int(process.env, 'AMQP_PREFETCH', 10 * batchSize, 1),
     // No broker URL: the HTTP API runs without ingest (the e2e tests do this).
     mqttUrl: optional(process.env, 'MQTT_URL'),
     // Set: a persistent session under this client id; the broker queues while we're down.

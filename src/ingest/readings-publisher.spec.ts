@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import { Types } from 'mongoose';
 import { dedupeKey } from '@/readings/readings.writer.js';
 import { gatewayOf } from './kafka-consumer.js';
-import { toEvent } from './readings-publisher.js';
+import { chunks, toEvent } from './readings-publisher.js';
 
 describe('readings topic', () => {
   const tenantId = new Types.ObjectId();
@@ -36,5 +36,17 @@ describe('readings topic', () => {
   it("reads the gateway from the bridge's header", () => {
     expect(gatewayOf({ headers: new Map([['gateway', 'gw-2']]) })).toBe('gw-2');
     expect(gatewayOf({ headers: new Map() })).toBe('unknown');
+  });
+
+  it('splits a batch into requests under the size limit, in order', () => {
+    const m = (n: number) => ({ value: Buffer.alloc(n), n });
+    const parts = chunks([m(300), m(300), m(300), m(900), m(100)], 700);
+    expect(parts.map((p) => p.map((x) => x.n))).toEqual([
+      [300, 300],
+      [300],
+      [900], // bigger than the limit alone: sent alone, Kafka decides
+      [100],
+    ]);
+    expect(chunks([], 700)).toEqual([]);
   });
 });

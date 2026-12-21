@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { ingestConfig, type IngestConfig } from '@/config/ingest.config.js';
 import { DevicesService } from '@/devices/devices.service.js';
+import { errorDetail } from '@/common/errors.js';
 import { decodeTelegram } from '@/profiles/eep.js';
 import { Reading } from '@/readings/reading.schema.js';
 import { ReadingsWriter } from '@/readings/readings.writer.js';
@@ -172,9 +173,7 @@ export class TelegramProcessor implements OnModuleDestroy {
     } catch (err) {
       // Acking on receipt (the default), a failed batch is lost. Acking after the write,
       // its telegrams stay unacknowledged and the broker resends them after a reconnect.
-      this.log.error(
-        `failed batch of ${batch.length}: ${(err as Error).message}`,
-      );
+      this.log.error(`failed batch of ${batch.length}: ${errorDetail(err)}`);
       done.reject(err as Error);
     }
   }

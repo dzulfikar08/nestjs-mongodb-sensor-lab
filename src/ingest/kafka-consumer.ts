@@ -45,8 +45,8 @@ export class KafkaConsumer implements OnApplicationBootstrap, OnModuleDestroy {
       (msg) => this.processor.handle(gatewayOf(msg), msg.value ?? ''),
       {
         // KAFKA_IN_FLIGHT plays AMQP_PREFETCH's part: how many telegrams can wait for
-        // their batch at once.
-        concurrency: this.kafka.inFlight || 2 * this.ingest.batchSize,
+        // their batch at once (kafka.config.ts has why 10 batches).
+        concurrency: this.kafka.inFlight || 10 * this.ingest.batchSize,
         // Not per partition: the telegrams of a partition must be able to wait for the
         // same batch together. Commits still go in offset order.
         ordering: 'none',
