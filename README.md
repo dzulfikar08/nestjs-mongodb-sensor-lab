@@ -50,7 +50,8 @@ src/
 bench/         the benchmarks, their results and notes
 scripts/       demo seed and gateway simulator
 infra/         Mosquitto and RabbitMQ config
-k8s/           Kubernetes manifests (kustomize)
+k8s/           Kubernetes: kustomize base, dev (Skaffold) and prod (Argo CD) overlays
+skaffold.yaml  the dev loop on Kiri's k3s
 ```
 
 ## Run it
@@ -87,18 +88,17 @@ curl -H "x-api-key: $KEY" localhost:3000/devices/deleted                 # newes
 curl -X POST -H "x-api-key: $KEY" localhost:3000/devices/$DEV/restore   # 409 if commissioned again since
 ```
 
-| Command             |                                                                                                                                                   |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bun test`          | unit tests: profile decoders, telegram parser, config parsing                                                                                     |
-| `bun run test:e2e`  | the HTTP API against the Docker MongoDB (database `sensorgrid_test`): tenant isolation, validation, error shapes against the OpenAPI docs, health |
-| `bun lint`          | type-aware lint; rules in `bunfig.toml`                                                                                                           |
-| `bun check`         | type check                                                                                                                                        |
-| `bun fmt`           | format (`bun fmt --check` in CI)                                                                                                                  |
-| `bun audit --prod`  | known vulnerabilities in runtime dependencies                                                                                                     |
-| `bun run verify`    | lint, type check, format check, unit tests and build in one go                                                                                    |
-| `bun run k8s:image` | build the Docker image and import it into Kiri's k3s (see "Kubernetes")                                                                           |
+| Command            |                                                                                                                                                   |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bun test`         | unit tests: profile decoders, telegram parser, config parsing                                                                                     |
+| `bun run test:e2e` | the HTTP API against the Docker MongoDB (database `sensorgrid_test`): tenant isolation, validation, error shapes against the OpenAPI docs, health |
+| `bun lint`         | type-aware lint; rules in `bunfig.toml`                                                                                                           |
+| `bun check`        | type check                                                                                                                                        |
+| `bun fmt`          | format (`bun fmt --check` in CI)                                                                                                                  |
+| `bun audit --prod` | known vulnerabilities in runtime dependencies                                                                                                     |
+| `bun run verify`   | lint, type check, format check, unit tests and build in one go                                                                                    |
 
-GitHub Actions runs the same on every push and PR (`.github/workflows/ci.yml`): lint, type check, format check, unit tests, build, the e2e tests against a MongoDB service container, `bun audit` on runtime dependencies, and a gitleaks secret scan over the whole history. A third job builds the Docker image, checks that it starts against MongoDB, and validates the rendered `k8s/` manifests with kubeconform.
+GitHub Actions runs the same on every push and PR (`.github/workflows/ci.yml`): lint, type check, format check, unit tests, build, the e2e tests against a MongoDB service container, `bun audit` on runtime dependencies, and a gitleaks secret scan over the whole history. A third job builds the Docker image, checks that it starts against MongoDB, and validates the rendered `k8s/` overlays and Argo CD apps with kubeconform. On `main`, a fourth job releases: multi-arch image to GHCR and a deploy commit for Argo CD (see "Production").
 
 `bench/` is left out of lint and formatting: it's the code behind the published numbers and stays as it was measured. The app under test in the benchmarks runs on **Node** (`node dist/main.js`, built by `bun run build` as a Node-compatible bundle), so the results stay comparable with the published ones. The numbers were measured with the Nest CLI build; they have not been re-run on the Bun-built bundle. The benchmarks read CPU from `/proc` and the Docker cgroup, so they run on Linux only.
 
@@ -170,43 +170,87 @@ The costs: one more broker to run and watch, and a hop per telegram. A quorum qu
 
 ## Kubernetes
 
-`k8s/` runs the RabbitMQ path on a single-node cluster, made for the k3s that ships with Kiri (`kiri k8s start`). It's plain kustomize, so `kubectl apply -k` needs nothing else.
+`k8s/` runs the RabbitMQ path on a single-node cluster, made for the k3s that ships with Kiri (`kiri k8s start`). It's kustomize: one base and two environments.
 
-| What                | Kind                                   | Notes                                                                                                                           |
-| ------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `mongo`             | StatefulSet (1), headless Service, PVC | no auth                                                                                                                         |
-| `rabbitmq`          | StatefulSet (1), Service, PVC          | AMQP 5672, MQTT 1883, UI 15672; config, plugins and definitions generated from `infra/rabbitmq/` (one copy for compose and k8s) |
-| `sensorgrid-api`    | Deployment (2), Service :3000          | HTTP only: no `MQTT_URL`, so no ingest                                                                                          |
-| `sensorgrid-ingest` | Deployment (2 to 4, HPA on CPU)        | `INGEST_SOURCE=amqp`, competing consumers; `INGEST_DEDUPE=key`, because one device's copies land on different pods              |
-| `sensorgrid-env`    | Secret                                 | `ADMIN_TOKEN`, `MONGODB_URI`, `AMQP_URL`                                                                                        |
+```
+k8s/base/                  the workloads (below), PDBs, network policies, MongoDB's init script
+k8s/overlays/dev/          namespace sensorgrid-dev, plain lab secrets; deployed by Skaffold
+k8s/overlays/prod/         namespace sensorgrid, sealed secrets, image from GHCR; deployed by Argo CD
+k8s/platform/sealed-secrets/   the Sealed Secrets controller (pinned release)
+k8s/argocd/install/        Argo CD itself (pinned release)
+k8s/argocd/apps/           what Argo CD deploys: itself, Sealed Secrets, sensorgrid (two AppProjects)
+```
 
-Both app Deployments use the same image (`Dockerfile`: Bun 1.5 alpine, production dependencies only, non-root, read-only root filesystem). Their probes: startup and readiness on `/ready` (MongoDB answers, indexes built), liveness on `/health`. On a pod stop, SIGTERM runs Nest's shutdown hooks, so the last batch is written and acked well within the 30 s grace period.
+| What                | Kind                                   | Notes                                                                                                              |
+| ------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `mongo`             | StatefulSet (1), headless Service, PVC | auth on; `mongo-init.js` creates the app's user with `readWrite` on `sensorgrid` only; version and digest pinned   |
+| `rabbitmq`          | StatefulSet (1), Service, PVC          | AMQP 5672, MQTT 1883, UI 15672; config and plugins from `infra/rabbitmq/` (one copy for compose and k8s)           |
+| `sensorgrid-api`    | Deployment (2), Service :3000          | HTTP only: no `MQTT_URL`, so no ingest                                                                             |
+| `sensorgrid-ingest` | Deployment (2 to 4, HPA on CPU)        | `INGEST_SOURCE=amqp`, competing consumers; `INGEST_DEDUPE=key`, because one device's copies land on different pods |
+| Secrets             | per overlay                            | `sensorgrid-env` (`ADMIN_TOKEN`, `MONGODB_URI`, `AMQP_URL`), `mongo-credentials`, `rabbitmq-definitions`           |
+| Network policies    | NetworkPolicy                          | ingress denied by default; MongoDB only from the app's pods, AMQP only from ingest pods; MQTT and the API open     |
+| Disruption budgets  | PodDisruptionBudget                    | a drain keeps one API and one ingest pod running                                                                   |
 
-k3s in Kiri has its own containerd, apart from Docker's image store, and no registry. So the image is built with Docker and imported into k3s (`imagePullPolicy: Never`):
+Both app Deployments use the same image (`Dockerfile`: Bun 1.5 alpine, production dependencies only, non-root, read-only root filesystem, amd64 and arm64). Their probes: startup and readiness on `/ready` (MongoDB answers, indexes built), liveness on `/health`. On a pod stop, SIGTERM runs Nest's shutdown hooks, so the last batch is written and acked well within the 30 s grace period.
+
+### Dev: Skaffold
+
+k3s in Kiri has its own containerd, apart from Docker's image store, and no registry. `skaffold.yaml` builds with Docker and imports into k3s (`scripts/k8s-dev-image.sh`), tagging each build by a hash of its inputs, so pods always run what was just built.
 
 ```bash
 export PATH="$PATH:$HOME/.kiri/bin"
-bun run k8s:image                        # docker build + docker save | ctr images import, in the kiri-k8s container
-kubectl --context kiri apply -k k8s/
-kubectl --context kiri -n sensorgrid get pods -w
+skaffold dev        # build, deploy to sensorgrid-dev, port-forward, tail logs; rebuilds on every save
+skaffold run        # the same once; `skaffold delete` removes it
 
-# In other shells (local ports chosen to not clash with docker compose):
-kubectl --context kiri -n sensorgrid port-forward svc/sensorgrid-api 3002:3000
-kubectl --context kiri -n sensorgrid port-forward svc/rabbitmq 1887:1883 15674:15672   # UI: http://127.0.0.1:15674
-
-SEED_API_URL=http://127.0.0.1:3002 bun run demo:seed     # overwrites .demo.json
-SIM_MQTT_URL=mqtt://sensorgrid:sensorgrid@127.0.0.1:1887 bun run demo:sim 100 60
+# Port-forwards from skaffold.yaml (chosen to not clash with docker compose):
+SEED_API_URL=http://127.0.0.1:3003 bun run demo:seed     # overwrites .demo.json
+SIM_MQTT_URL=mqtt://sensorgrid:sensorgrid@127.0.0.1:1888 bun run demo:sim 100 60
 ```
 
-Scale the ingest by hand by raising the HPA's floor (`kubectl scale` would be undone by the HPA): `kubectl --context kiri -n sensorgrid patch hpa sensorgrid-ingest -p '{"spec":{"minReplicas":3}}'`. Each pod shows up as a consumer of `sensorgrid.telegrams` in the RabbitMQ UI. After changing `src/`, run `bun run k8s:image` and `kubectl --context kiri -n sensorgrid rollout restart deploy`. Remove it all with `kubectl --context kiri delete -k k8s/`; the PVCs go with the namespace.
+### Production: GitHub Actions, GHCR and Argo CD
+
+A deploy is a commit. On every push to `main` that passes CI, the `release` job builds the image for amd64 and arm64, pushes `ghcr.io/dzulfikar08/sensorgrid:<commit>` (with provenance and an SBOM), and commits that tag into `k8s/overlays/prod/kustomization.yaml` as `deploy: sensorgrid <sha>`. Argo CD watches `main` and applies the change (it polls every 3 minutes). To roll back, `git revert` the deploy commit. Because CI commits to `main`, `git pull --rebase` before you push.
+
+Argo CD keeps the cluster equal to git (`selfHeal`): a `kubectl edit` or `kubectl scale` in `sensorgrid` is undone within minutes. Change git instead.
+
+Bootstrap, once per cluster:
+
+```bash
+kubectl --context kiri create namespace argocd
+kubectl --context kiri apply -k k8s/argocd/install --server-side
+kubectl --context kiri -n argocd rollout status deploy/argocd-server
+kubectl --context kiri apply -k k8s/argocd/apps     # Argo CD now manages itself, Sealed Secrets and sensorgrid
+
+# The UI (user admin, first password below):
+kubectl --context kiri -n argocd port-forward svc/argocd-server 8443:443        # https://127.0.0.1:8443
+kubectl --context kiri -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d
+```
+
+Secrets are SealedSecrets in `k8s/overlays/prod/secrets/`: encrypted with the cluster's public key, so they are safe in a public repo, and only the controller in that cluster can decrypt them. Production passwords are random and nobody needs to know them; to read one, ask the cluster:
+
+```bash
+kubectl --context kiri -n sensorgrid get secret sensorgrid-env -o jsonpath='{.data.ADMIN_TOKEN}' | base64 -d
+```
+
+To change a secret, make a plain Secret with `--dry-run=client -o yaml`, pipe it through `kubeseal --context kiri --format yaml --namespace sensorgrid`, commit the output, then restart the pods that read it (Secrets aren't hashed into the pod spec, so a change doesn't roll them). MongoDB's passwords are set when its volume is first created; changing them later also needs `db.changeUserPassword` in MongoDB.
+
+Back up the controller's private key, outside git: without it a rebuilt cluster can't decrypt anything in `secrets/`.
+
+```bash
+kubectl --context kiri -n kube-system get secret -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml > sealed-secrets-key.yaml
+```
+
+### Checks
+
+Scale the ingest by raising the HPA's floor (`kubectl scale` would be undone by the HPA); in production, through git. In dev: `kubectl --context kiri -n sensorgrid-dev patch hpa sensorgrid-ingest -p '{"spec":{"minReplicas":3}}'`. Each pod shows up as a consumer of `sensorgrid.telegrams` in the RabbitMQ UI.
 
 Checked on Kiri's k3s v1.37: the simulator's distinct readings and the readings stored matched exactly with an ingest pod deleted mid-stream (3,131 of 3,131) and with two forced deletes (`--grace-period=0 --force`: 2,063 and 2,059). The simulator prints the count to compare against, because `INGEST_DEDUPE=key` keeps one reading per device, second and payload. At the simulator's rate that drops many genuine readings too. Real sensors send every few minutes, not several times a second.
 
-Dev only, on purpose:
+Still a single-node lab, on purpose:
 
 - No TLS anywhere, and no Ingress: k3s in Kiri runs without Traefik, so access is `kubectl port-forward`.
-- One MongoDB node without auth, and one RabbitMQ node (a quorum queue wants three).
-- Dev secrets checked in (`k8s/kustomization.yaml`, `infra/rabbitmq/definitions.json`). For anything real, create the `sensorgrid-env` Secret yourself, or use Sealed Secrets or External Secrets. Generate a new password hash for `definitions.json`, or create the user with the RabbitMQ Cluster Operator.
+- One MongoDB node (no replica set, no backups) and one RabbitMQ node (a quorum queue wants three). A real cluster would use Atlas or the MongoDB operator, and the RabbitMQ Cluster Operator.
+- Argo CD polls GitHub, because a webhook can't reach a laptop cluster.
 - `INGEST_DEDUPE=key` is not atomic with the insert, so a crash between the two loses those readings on redelivery (see `ReadingsWriter.claimKeys`).
 
 ## The domain in two minutes

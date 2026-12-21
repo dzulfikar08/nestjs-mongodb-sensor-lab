@@ -95,5 +95,65 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           tar -xzf kubeconform.tar.gz -C "$RUNNER_TEMP/bin" kubeconform
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: Render and validate k8s/
-        run: kubectl kustomize k8s/ | kubeconform -strict -summary -kubernetes-version 1.37.0 -
+      # SealedSecret, Application and AppProject schemas come from the CRDs catalog.
+      - name: Render and validate k8s/ (both overlays and the Argo CD apps)
+        env:
+          CRD_SCHEMAS: https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
+        run: |
+          for dir in k8s/overlays/dev k8s/overlays/prod k8s/argocd/apps; do
+            echo "== $dir"
+            kubectl kustomize "$dir" | kubeconform -strict -summary -kubernetes-version 1.37.0 \
+              -schema-location default -schema-location "$CRD_SCHEMAS" -
+          done
+
+  # Main only, after every check passed: build the image for amd64 and arm64 (Kiri's k3s
+  # is arm64), push it to GHCR tagged with the commit, then point k8s/overlays/prod at it
+  # in a "deploy:" commit. Argo CD deploys that commit. Pushes made with GITHUB_TOKEN don't
+  # start workflows, so the deploy commit doesn't loop back into CI.
+  release:
+    name: Release image and deploy commit
+    needs: [check, security, k8s]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency: { group: release, cancel-in-progress: false } # one deploy commit at a time
+    permissions:
+      contents: write # the deploy commit
+      packages: write # GHCR
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main # the deploy commit goes on top of the newest main
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push (linux/amd64, linux/arm64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Deploy commit (k8s/overlays/prod uses the new image)
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          yq -i '(.images[] | select(.name == "sensorgrid")).newTag = strenv(SHA)' k8s/overlays/prod/kustomization.yaml
+          git diff --quiet && { echo "already deployed"; exit 0; }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -am "deploy: sensorgrid ${SHA::7}"
+          # main may have moved while this ran; the deploy commit only touches one line.
+          for i in 1 2 3; do git pull --rebase origin main && git push origin HEAD:main && exit 0; sleep 5; done
+          exit 1
