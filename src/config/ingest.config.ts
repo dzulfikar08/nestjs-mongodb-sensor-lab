@@ -12,7 +12,13 @@ export const ingestConfig = registerAs('ingest', () => {
   );
   // mqtt: subscribe to the broker at MQTT_URL (the default, what bench/ measured).
   // amqp: consume a durable RabbitMQ queue that gateways fill through its MQTT plugin.
-  const source = oneOf(process.env, 'INGEST_SOURCE', ['mqtt', 'amqp'], 'mqtt');
+  // kafka: consume the telegrams topic the MQTT-to-Kafka bridge fills (kafka.config.ts).
+  const source = oneOf(
+    process.env,
+    'INGEST_SOURCE',
+    ['mqtt', 'amqp', 'kafka'],
+    'mqtt',
+  );
   const batchSize = int(process.env, 'INGEST_BATCH', 500, 1);
   return {
     source,

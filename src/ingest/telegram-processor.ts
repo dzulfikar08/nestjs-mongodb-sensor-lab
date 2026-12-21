@@ -5,9 +5,14 @@ import { DevicesService } from '@/devices/devices.service.js';
 import { decodeTelegram } from '@/profiles/eep.js';
 import { Reading } from '@/readings/reading.schema.js';
 import { ReadingsWriter } from '@/readings/readings.writer.js';
+import { ReadingsPublisher } from './readings-publisher.js';
 import { parseTelegram } from './telegram.js';
 
-type DeviceRef = { tenantId: Types.ObjectId; eep: string } | null;
+type DeviceRef = {
+  tenantId: Types.ObjectId;
+  eep: string;
+  location?: string;
+} | null;
 
 // Device lookups are cached so ingest doesn't query MongoDB per telegram.
 // Trade-off: a deleted device keeps being accepted for up to this long.
@@ -30,6 +35,8 @@ function batchPromise() {
 export class TelegramProcessor implements OnModuleDestroy {
   private readonly log = new Logger(TelegramProcessor.name);
   private buffer: Reading[] = [];
+  // Each buffered reading's room (its device's location), for the readings topic.
+  private rooms: (string | undefined)[] = [];
   private batchDone = batchPromise();
   private timer?: NodeJS.Timeout;
   private flushing: Promise<void> = Promise.resolve();
@@ -58,6 +65,7 @@ export class TelegramProcessor implements OnModuleDestroy {
   constructor(
     private readonly devices: DevicesService,
     private readonly writer: ReadingsWriter,
+    private readonly publisher: ReadingsPublisher,
     @Inject(ingestConfig.KEY) private readonly config: IngestConfig,
   ) {}
 
@@ -105,6 +113,7 @@ export class TelegramProcessor implements OnModuleDestroy {
       rssi: t.rssi,
       gatewayId,
     });
+    this.rooms.push(device.location);
     const done = this.batchDone.promise;
     if (this.buffer.length >= this.config.batchSize) void this.flush();
     else
@@ -141,14 +150,20 @@ export class TelegramProcessor implements OnModuleDestroy {
     clearTimeout(this.timer);
     this.timer = undefined;
     const batch = this.buffer;
+    const rooms = this.rooms;
     const done = this.batchDone;
     this.buffer = [];
+    this.rooms = [];
     this.batchDone = batchPromise();
     if (batch.length === 0) return done.resolve();
     try {
-      const duplicates = await this.writer.insertBatch(batch);
+      const stored = await this.writer.insertBatch(batch);
+      const duplicates = batch.length - stored.length;
       if (this.config.updateLastSeen)
         await this.devices.recordLastSeen(newestPerDevice(batch));
+      // INGEST_SOURCE=kafka: to sensorgrid.readings too, before the batch is done
+      // (readings-publisher.ts explains why the whole batch).
+      await this.publisher.publish(batch, rooms);
       this.stats.stored += batch.length - duplicates;
       this.stats.duplicate += duplicates;
       this.stats.flushes++;
@@ -173,7 +188,9 @@ export class TelegramProcessor implements OnModuleDestroy {
     const ref = this.devices
       .findForIngest(eurid)
       .then((doc): DeviceRef =>
-        doc ? { tenantId: doc.tenantId, eep: doc.eep } : null,
+        doc
+          ? { tenantId: doc.tenantId, eep: doc.eep, location: doc.location }
+          : null,
       );
     this.cache.set(eurid, { ref, until: Date.now() + CACHE_MS });
     ref.catch(() => this.cache.delete(eurid)); // retry next time

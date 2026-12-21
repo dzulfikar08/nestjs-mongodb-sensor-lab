@@ -1,0 +1,86 @@
+import {
+  Inject,
+  Injectable,
+  Logger,
+  OnApplicationShutdown,
+} from '@nestjs/common';
+import { createProducer } from '@/common/kafka.js';
+import { ingestConfig, type IngestConfig } from '@/config/ingest.config.js';
+import { kafkaConfig, type KafkaConfig } from '@/config/kafka.config.js';
+import { Reading } from '@/readings/reading.schema.js';
+import { dedupeKey } from '@/readings/readings.writer.js';
+
+// A decoded reading on sensorgrid.readings, keyed by device. What the Flink job reads
+// (flink/src/main/java/.../Reading.java has the same fields).
+export interface ReadingEvent {
+  id: string; // dedupe key: device + time slot + values (readings.writer.ts)
+  tenantId: string;
+  deviceId: string;
+  eep: string;
+  room: string | null; // the device's location
+  ts: number; // epoch ms, the gateway's receive time: Flink's event time
+  values: Record<string, number | boolean>;
+  gatewayId?: string;
+  rssi?: number;
+}
+
+export function toEvent(
+  r: Reading,
+  room: string | undefined,
+  slotMs: number,
+): ReadingEvent {
+  return {
+    id: dedupeKey(r, slotMs),
+    tenantId: r.meta.tenantId.toString(),
+    deviceId: r.meta.deviceId,
+    eep: r.meta.eep,
+    room: room ?? null,
+    ts: r.ts.getTime(),
+    values: r.values,
+    gatewayId: r.gatewayId,
+    rssi: r.rssi,
+  };
+}
+
+// With INGEST_SOURCE=kafka, every batch the ingest stores is also published, before the
+// batch counts as done. So the telegrams' offsets are committed only once their readings
+// are in MongoDB and in Kafka; a failure in either redelivers the batch. Redelivered
+// readings are published again (MongoDB drops its copies with INGEST_DEDUPE=key, but
+// skipping them here would lose readings whose first publish failed): the topic is
+// at least once and the Flink job drops repeats by `id`.
+@Injectable()
+export class ReadingsPublisher implements OnApplicationShutdown {
+  private readonly log = new Logger(ReadingsPublisher.name);
+  private readonly producer?: ReturnType<typeof createProducer>;
+
+  constructor(
+    @Inject(kafkaConfig.KEY) private readonly kafka: KafkaConfig,
+    @Inject(ingestConfig.KEY) private readonly ingest: IngestConfig,
+  ) {
+    if (ingest.source === 'kafka' && kafka.readingsTopic) {
+      this.producer = createProducer(kafka, `${kafka.clientId}-readings`);
+      this.log.log(`publishing stored readings to ${kafka.readingsTopic}`);
+    }
+  }
+
+  get enabled() {
+    return this.producer !== undefined;
+  }
+
+  async publish(batch: Reading[], rooms: (string | undefined)[]) {
+    if (!this.producer || batch.length === 0) return;
+    await this.producer.send({
+      messages: batch.map((r, i) => ({
+        topic: this.kafka.readingsTopic,
+        key: r.meta.deviceId,
+        value: Buffer.from(
+          JSON.stringify(toEvent(r, rooms[i], this.ingest.dedupeMs)),
+        ),
+      })),
+    });
+  }
+
+  async onApplicationShutdown() {
+    await this.producer?.close();
+  }
+}

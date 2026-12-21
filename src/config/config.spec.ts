@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import { appConfig } from './app.config.js';
 import { flag, int, oneOf, required } from './env.js';
 import { ingestConfig } from './ingest.config.js';
+import { kafkaConfig } from './kafka.config.js';
 
 describe('env parsers', () => {
   it('treats empty strings as unset', () => {
@@ -51,7 +52,7 @@ describe('ingest config', () => {
     expect(() => load({ INGEST_SOURCE: 'amqp' })).toThrow(
       'AMQP_URL must be set',
     );
-    expect(() => load({ INGEST_SOURCE: 'kafka' })).toThrow();
+    expect(() => load({ INGEST_SOURCE: 'nats' })).toThrow();
   });
 
   it('prefetches two batches by default', () => {
@@ -99,5 +100,39 @@ describe('app config', () => {
     expect(c.accessLog).toBe(false);
     expect(c.logFormat).toBe('text');
     expect(() => load({ ADMIN_TOKEN: 't', LOG_FORMAT: 'xml' })).toThrow();
+  });
+});
+
+describe('kafka config', () => {
+  const load = (env: Record<string, string>) => {
+    const saved = { ...process.env };
+    process.env = { ...env };
+    try {
+      return kafkaConfig();
+    } finally {
+      process.env = saved;
+    }
+  };
+
+  it('is off unless something uses Kafka', () => {
+    expect(load({}).brokers).toEqual([]);
+  });
+
+  it('needs brokers for the Kafka ingest and for the results consumer', () => {
+    expect(() => load({ INGEST_SOURCE: 'kafka' })).toThrow(
+      'KAFKA_BROKERS must be set',
+    );
+    expect(() => load({ KAFKA_RESULTS: '1' })).toThrow(
+      'KAFKA_BROKERS must be set',
+    );
+    expect(
+      load({ INGEST_SOURCE: 'kafka', KAFKA_BROKERS: 'a:9092, b:9092' }).brokers,
+    ).toEqual(['a:9092', 'b:9092']);
+  });
+
+  it('publishes readings unless the topic is set empty', () => {
+    const on = { INGEST_SOURCE: 'kafka', KAFKA_BROKERS: 'a:9092' };
+    expect(load(on).readingsTopic).toBe('sensorgrid.readings');
+    expect(load({ ...on, KAFKA_READINGS_TOPIC: '' }).readingsTopic).toBe('');
   });
 });

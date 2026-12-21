@@ -5,12 +5,11 @@ import {
   OnApplicationBootstrap,
   OnApplicationShutdown,
 } from '@nestjs/common';
-import { connect, MqttClient, type Packet } from 'mqtt';
+import { connect, MqttClient } from 'mqtt';
+import { holdAcks } from '@/common/mqtt-acks.js';
 import { ingestConfig, type IngestConfig } from '@/config/ingest.config.js';
+import { TELEGRAM_TOPIC } from './telegram.js';
 import { TelegramProcessor } from './telegram-processor.js';
-
-// Gateways publish each telegram to gateways/<gatewayId>/telegrams.
-export const TELEGRAM_TOPIC = 'gateways/+/telegrams';
 
 @Injectable()
 export class MqttListener
@@ -53,7 +52,8 @@ export class MqttListener
 
     const ackAfterWrite = this.config.ack === 'after-write';
     const written = new Map<number, Promise<void>>();
-    if (ackAfterWrite) this.deferAcks(client, written);
+    // Holds each PUBACK until the telegram is stored (src/common/mqtt-acks.ts).
+    if (ackAfterWrite) holdAcks(client, written);
     client.on('message', (topic, payload, packet) => {
       const gatewayId = topic.split('/')[1];
       const done = this.processor.handle(gatewayId, payload);
@@ -61,38 +61,6 @@ export class MqttListener
         written.set(packet.messageId, done);
       else done.catch(() => {}); // the processor logs failed batches
     });
-  }
-
-  // mqtt.js acknowledges a QoS 1 message (PUBACK) as soon as it has been received, so a
-  // crash loses every telegram still in the batch buffer. Holding the ack until the
-  // telegram is in MongoDB means the broker keeps it and resends it after a crash.
-  // mqtt.js has no option for that, so this wraps its packet writer. Two things follow:
-  // - The broker only lets so many unacknowledged messages out per client
-  //   (Mosquitto's max_inflight_messages), and a batch can never be bigger than that.
-  // - A crash after the insert but before the acks resends telegrams that are already
-  //   stored: duplicates.
-  // AMQP has ack-after-write built in (ack each delivery by tag when it's stored), which
-  // is one reason for the RabbitMQ path in amqp-consumer.ts.
-  private deferAcks(client: MqttClient, written: Map<number, Promise<void>>) {
-    const raw = client as unknown as {
-      _sendPacket: (
-        packet: Packet,
-        cb?: () => void,
-        ...rest: unknown[]
-      ) => void;
-    };
-    const send = raw._sendPacket.bind(client);
-    raw._sendPacket = (packet, cb, ...rest) => {
-      const id = packet.cmd === 'puback' ? packet.messageId : undefined;
-      const done = id === undefined ? undefined : written.get(id);
-      if (!done) return send(packet, cb, ...rest);
-      written.delete(id!);
-      cb?.(); // let mqtt.js read the next message now
-      done.then(
-        () => send(packet),
-        () => {}, // not stored: no ack, so the broker redelivers after a reconnect
-      );
-    };
   }
 
   async onApplicationShutdown() {

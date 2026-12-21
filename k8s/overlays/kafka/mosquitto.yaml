@@ -1,0 +1,49 @@
+# The MQTT broker gateways publish to (port-forward 1889 in skaffold's kafka profile).
+# The bridge reads it into Kafka. Anonymous, like docker-compose's: a dev lab.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mosquitto
+spec:
+  selector: { app: mosquitto }
+  ports:
+    - { name: mqtt, port: 1883 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mosquitto
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: mosquitto }
+  template:
+    metadata:
+      labels: { app: mosquitto }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1883 # the image's mosquitto user
+        runAsGroup: 1883
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: mosquitto
+          image: eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
+          ports:
+            - { name: mqtt, containerPort: 1883 }
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits: { memory: 256Mi }
+          readinessProbe:
+            tcpSocket: { port: mqtt }
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: config, mountPath: /mosquitto/config }
+      volumes:
+        - { name: config, configMap: { name: mosquitto-config } }

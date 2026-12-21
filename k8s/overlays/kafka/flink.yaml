@@ -1,0 +1,180 @@
+# The Flink job (flink/) in application mode: the JobManager runs the job's main() and
+# schedules it on the TaskManager. Kubernetes HA: the JobManager records its leadership
+# and the latest checkpoint in ConfigMaps (labelled with the cluster id), so a restarted
+# JobManager resumes the job from that checkpoint instead of starting it over. That needs
+# the Kubernetes API, hence the service account and the API egress rule.
+# Checkpoints and HA files go to one volume both pods mount (single node: ReadWriteOnce
+# is per node). Production puts them in object storage (s3://) instead.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: flink
+automountServiceAccountToken: false # only the Flink pods mount it, below
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: flink-ha
+rules:
+  # Leader election and checkpoint pointers. Nothing else, and only in this namespace.
+  - apiGroups: ['']
+    resources: [configmaps]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: flink-ha
+subjects:
+  - { kind: ServiceAccount, name: flink }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: flink-ha }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: flink-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 2Gi } }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: flink-config
+data:
+  # Appended to the image's config.yaml by its entrypoint. Short windows and alert
+  # threshold for a demo, as in docker-compose (the job's defaults: 300 s, 600 s).
+  FLINK_PROPERTIES: |
+    jobmanager.rpc.address: flink-jobmanager
+    jobmanager.rpc.port: 6123
+    blob.server.port: 6124
+    taskmanager.rpc.port: 6122
+    taskmanager.data.port: 6121
+    jobmanager.memory.process.size: 768m
+    taskmanager.memory.process.size: 1024m
+    taskmanager.numberOfTaskSlots: 2
+    parallelism.default: 2
+    execution.checkpointing.interval: 30s
+    execution.checkpointing.dir: file:///flink-data/checkpoints
+    state.backend.type: hashmap
+    high-availability.type: kubernetes
+    high-availability.storageDir: file:///flink-data/ha
+    kubernetes.cluster-id: sensorgrid-flink
+    kubernetes.namespace: sensorgrid-kafka
+  ROOM_STATS_WINDOW_SECONDS: '60'
+  DOOR_OPEN_ALERT_SECONDS: '120'
+  KAFKA_BROKERS: kafka:9092
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: flink-jobmanager
+spec:
+  selector: { app: flink, component: jobmanager }
+  ports:
+    - { name: rpc, port: 6123 }
+    - { name: blob, port: 6124 }
+    - { name: ui, port: 8081 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flink-jobmanager
+spec:
+  replicas: 1
+  strategy: { type: Recreate } # never two JobManagers on one job
+  selector:
+    matchLabels: { app: flink, component: jobmanager }
+  template:
+    metadata:
+      labels: { app: flink, component: jobmanager }
+    spec:
+      serviceAccountName: flink
+      automountServiceAccountToken: true # Kubernetes HA talks to the API
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 9999 # the image's flink user
+        runAsGroup: 9999
+        fsGroup: 9999
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: jobmanager
+          image: sensorgrid-flink
+          # --host: with HA the JobManager publishes its own address (the pod IP) for
+          # the TaskManagers to find through the leader ConfigMap.
+          args:
+            - standalone-job
+            - --job-classname
+            - lab.sensorgrid.flink.SensorgridJob
+            - --host
+            - $(POD_IP)
+          env:
+            - name: POD_IP
+              valueFrom: { fieldRef: { fieldPath: status.podIP } }
+          envFrom:
+            - configMapRef: { name: flink-config }
+          ports:
+            - { name: rpc, containerPort: 6123 }
+            - { name: blob, containerPort: 6124 }
+            - { name: ui, containerPort: 8081 }
+          resources:
+            requests: { cpu: 100m, memory: 768Mi }
+            limits: { memory: 768Mi }
+          livenessProbe:
+            tcpSocket: { port: rpc }
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: data, mountPath: /flink-data }
+      volumes:
+        - { name: data, persistentVolumeClaim: { claimName: flink-data } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flink-taskmanager
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: flink, component: taskmanager }
+  template:
+    metadata:
+      labels: { app: flink, component: taskmanager }
+    spec:
+      serviceAccountName: flink
+      automountServiceAccountToken: true # finds the JobManager through the HA ConfigMaps
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 9999
+        runAsGroup: 9999
+        fsGroup: 9999
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: taskmanager
+          image: sensorgrid-flink
+          args: [taskmanager]
+          envFrom:
+            - configMapRef: { name: flink-config }
+          ports:
+            - { name: rpc, containerPort: 6122 }
+            - { name: data, containerPort: 6121 }
+          resources:
+            requests: { cpu: 200m, memory: 1Gi }
+            limits: { memory: 1Gi }
+          livenessProbe:
+            tcpSocket: { port: rpc }
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: data, mountPath: /flink-data }
+      volumes:
+        - { name: data, persistentVolumeClaim: { claimName: flink-data } }

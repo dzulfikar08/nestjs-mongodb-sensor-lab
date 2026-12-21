@@ -15,3 +15,12 @@ updates:
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }
+  # The Flink job: Maven dependencies and its Dockerfile's images.
+  - package-ecosystem: maven
+    directory: /flink
+    schedule: { interval: weekly }
+    groups:
+      flink: { patterns: ['*'] }
+  - package-ecosystem: docker
+    directory: /flink
+    schedule: { interval: weekly }
