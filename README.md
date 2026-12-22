@@ -10,12 +10,14 @@ It's a personal learning lab, not production code, and not based on any vendor's
 
 ## Write-ups
 
-The benchmarks in [`bench/`](bench/README.md) are written up on my blog:
+The lab is written up on my blog as the [Sensor lab series](https://dzulfikar.com/articles/series/sensor-lab/):
 
-1. [I thought NestJS and MongoDB were the wrong stack for sensor data, so I measured it](https://dzulfikar.com/articles/sensor-lab-nestjs-mongodb/): backlog drain, time-series write cost by device count, live-traffic cost per batch window, storage and queries against ClickHouse.
-2. [My sensor readings arrived 1.8 times each, and a MongoDB time-series collection can't refuse a duplicate](https://dzulfikar.com/articles/sensor-lab-duplicates/): crashes with MQTT acknowledged on receipt or after the write, the broker's in-flight window, and deduplicating copies from overlapping gateways.
+1. [NestJS and MongoDB for sensor data, measured](https://dzulfikar.com/articles/sensor-lab-nestjs-mongodb/): backlog drain, time-series write cost by device count, live-traffic cost per batch window, storage and queries against ClickHouse ([`bench/`](bench/README.md)).
+2. [Every reading, 1.8 times](https://dzulfikar.com/articles/sensor-lab-duplicates/): crashes with MQTT acknowledged on receipt or after the write, the broker's in-flight window, and deduplicating copies from overlapping gateways.
+3. [Three front doors: MQTT, RabbitMQ and Kafka](https://dzulfikar.com/articles/sensor-lab-three-front-doors/): the same NestJS ingest fed from each broker, and the one setting that decided most of the results.
+4. [Kafka into Flink, without losing a reading](https://dzulfikar.com/articles/sensor-lab-kafka-flink/): the acknowledgement chain, the Flink job on event time, and a crash test that checks Flink's counts against MongoDB's.
 
-The Kafka and Flink path has its own technical write-up in the repository: [docs/kafka-flink-writeup.md](docs/kafka-flink-writeup.md) (the design, the acknowledgement chain, the Flink job, correctness under failure, benchmarks, and the mistakes made along the way).
+The Kafka and Flink path also has a longer technical write-up in the repository: [docs/kafka-flink-writeup.md](docs/kafka-flink-writeup.md) (the design, the acknowledgement chain, the Flink job, correctness under failure, benchmarks, and the mistakes made along the way).
 
 Some numbers from them, all on one machine in my home lab:
 
