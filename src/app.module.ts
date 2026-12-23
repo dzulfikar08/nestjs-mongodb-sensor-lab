@@ -10,18 +10,26 @@ import { appConfig, type AppConfig } from './config/app.config.js';
 import { ingestConfig } from './config/ingest.config.js';
 import { kafkaConfig } from './config/kafka.config.js';
 import { rollupConfig } from './config/rollup.config.js';
+import { webhooksConfig } from './config/webhooks.config.js';
 import { AnalyticsModule } from './analytics/analytics.module.js';
 import { DevicesModule } from './devices/devices.module.js';
 import { HealthModule } from './health/health.module.js';
 import { IngestModule } from './ingest/ingest.module.js';
 import { ReadingsModule } from './readings/readings.module.js';
 import { TenantsModule } from './tenants/tenants.module.js';
+import { WebhooksModule } from './webhooks/webhooks.module.js';
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
-      load: [appConfig, ingestConfig, kafkaConfig, rollupConfig],
+      load: [
+        appConfig,
+        ingestConfig,
+        kafkaConfig,
+        rollupConfig,
+        webhooksConfig,
+      ],
     }),
     MongooseModule.forRootAsync({
       inject: [appConfig.KEY],
@@ -51,6 +59,7 @@ import { TenantsModule } from './tenants/tenants.module.js';
     ReadingsModule,
     IngestModule,
     AnalyticsModule,
+    WebhooksModule,
   ],
   providers: [
     // Before the controllers' own guards, so bad API keys count against the limit too.

@@ -48,6 +48,9 @@ spec:
             # Only here: the ingest pods don't serve series. A lease keeps API replicas
             # from running it twice at once.
             - { name: ROLLUP_MS, value: '300000' }
+            # Webhooks go out from the ingest pods, which queue them and whose network
+            # policy lets them reach the internet (network-policy.yaml); not from here.
+            - { name: WEBHOOKS_SEND, value: '0' }
           resources:
             requests: { cpu: 50m, memory: 128Mi }
             limits: { memory: 512Mi }

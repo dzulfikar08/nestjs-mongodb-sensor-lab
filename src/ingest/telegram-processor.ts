@@ -16,6 +16,7 @@ import { errorDetail } from '@/common/errors.js';
 import { decodeTelegram } from '@/profiles/eep.js';
 import { Reading } from '@/readings/reading.schema.js';
 import { ReadingsWriter } from '@/readings/readings.writer.js';
+import { WebhooksService } from '@/webhooks/webhooks.service.js';
 import { ReadingsPublisher } from './readings-publisher.js';
 import { parseTelegram } from './telegram.js';
 
@@ -88,6 +89,7 @@ export class TelegramProcessor implements OnModuleDestroy {
     private readonly writer: ReadingsWriter,
     private readonly publisher: ReadingsPublisher,
     private readonly discovered: DiscoveredDevicesService,
+    private readonly webhooks: WebhooksService,
     @Inject(ingestConfig.KEY) private readonly config: IngestConfig,
   ) {}
 
@@ -267,6 +269,17 @@ export class TelegramProcessor implements OnModuleDestroy {
       this.log.error(`failed batch of ${batch.length}: ${errorDetail(err)}`);
       this.forget(entries);
       done.reject(err as Error);
+      return;
+    }
+    // After the batch is done, so a failed check never fails (or redelivers) a stored
+    // batch; a crossing in it is then not sent. In the flush chain, so this pod checks
+    // its batches in order. No rules, no work.
+    try {
+      await this.webhooks.evaluate(batch);
+    } catch (err) {
+      this.log.warn(
+        `webhook check of ${batch.length} readings failed: ${errorDetail(err)}`,
+      );
     }
   }
 

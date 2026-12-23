@@ -52,6 +52,7 @@ src/
   devices/     commissioning, device list, "last seen" state, discovered radios, change events to every pod
   readings/    time-series schema, ReadingsService (API reads), ReadingsWriter (ingest writes), hourly rollup
   ingest/      MQTT listener, AMQP and Kafka consumers, telegram parser, batching processor, readings publisher, ingest stats
+  webhooks/    tenants' threshold webhooks: rules, the crossing check, signed delivery with retries
   analytics/   the Flink job's results: room stats and alerts, their consumer and API
   bridge/      the MQTT-to-Kafka bridge (its own entry point, src/bridge.ts)
   profiles/    decoders for four equipment profiles, with tests
@@ -87,6 +88,8 @@ curl -H "x-api-key: $KEY" "localhost:3000/devices/$DEV/readings?limit=5"
 curl -H "x-api-key: $KEY" "localhost:3000/devices/$DEV/readings/series?field=co2Ppm&bucket=1m"
 curl -H "x-admin-token: change-me" localhost:3000/ingest/stats
 curl -H "x-admin-token: change-me" localhost:3000/ingest/discovered   # radios nobody has commissioned
+curl -H "x-api-key: $KEY" -H 'content-type: application/json' localhost:3000/webhooks \
+  -d '{"url": "https://example.com/hook", "field": "co2Ppm", "op": ">", "threshold": 1000}'   # see "Webhooks"
 ```
 
 Or open http://localhost:3000/docs, click Authorize and paste the key.
@@ -121,36 +124,40 @@ GitHub Actions runs the same on every push and PR (`.github/workflows/ci.yml`): 
 
 Read once at startup and validated: a bad value stops the app with a message instead of being misread. See `src/config/`.
 
-| Variable                                        | Default                                       |                                                                                          |
-| ----------------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `PORT`                                          | `3000`                                        |                                                                                          |
-| `MONGODB_URI`                                   | required                                      |                                                                                          |
-| `ADMIN_TOKEN`                                   | required                                      | for `/tenants` and `/ingest/*`; 32+ characters when `NODE_ENV=production`                |
-| `RATE_LIMIT_PER_MIN`                            | `0` (off)                                     | requests per minute per client IP and pod; k8s sets 600                                  |
-| `TRUST_PROXY_HOPS`                              | `0`                                           | proxies in front, so the client IP comes from `X-Forwarded-For`                          |
-| `BODY_LIMIT`                                    | `16kb`                                        | largest JSON body                                                                        |
-| `LOG_FORMAT`, `ACCESS_LOG`                      | `text`, `0`                                   | `json`: one JSON object per line; `1`: log every request with its request id             |
-| `MQTT_URL`                                      | unset                                         | unset: API only, no ingest                                                               |
-| `MQTT_CLIENT_ID`                                | unset                                         | set: a persistent session, so the broker queues while the ingest is down                 |
-| `MQTT_SHARE_GROUP`                              | unset                                         | set: instances in the group share the telegrams                                          |
-| `INGEST_ACK`                                    | `receipt`                                     | `after-write` holds each MQTT ack until the reading is stored                            |
-| `INGEST_BATCH`, `INGEST_FLUSH_MS`               | `500`, `1000`                                 | write when the batch is full or this old                                                 |
-| `INGEST_SORT`                                   | `1`                                           | sort each batch by device before the insert                                              |
-| `INGEST_LAST_SEEN`                              | `1`                                           | keep each device's latest values on its document                                         |
-| `INGEST_DISCOVERED`                             | `1`                                           | list radios no tenant has commissioned ("Discovered radios")                             |
-| `INGEST_DEDUPE`, `INGEST_DEDUPE_MS`             | `none`                                        | `memory` (per instance, 2 s window) or `key` (unique key in MongoDB, 1 s slot)           |
-| `INGEST_MODE`, `COMPACT_MS`                     | `direct`, `0`                                 | `landing`: write to a plain collection and compact into the time series                  |
-| `INGEST_SOURCE`                                 | `mqtt`                                        | `amqp`: a RabbitMQ queue ("RabbitMQ ingest"); `kafka`: a Kafka topic ("Kafka and Flink") |
-| `AMQP_URL`                                      | unset                                         | required with `amqp`                                                                     |
-| `AMQP_QUEUE`, `AMQP_PREFETCH`                   | `sensorgrid.telegrams`, 10 × `INGEST_BATCH`   | the queue, and how many unacked telegrams a consumer holds                               |
-| `KAFKA_BROKERS`                                 | unset                                         | comma-separated; required with `kafka` or `KAFKA_RESULTS=1`                              |
-| `KAFKA_TELEGRAMS_TOPIC`, `KAFKA_READINGS_TOPIC` | `sensorgrid.telegrams`, `sensorgrid.readings` | readings are published for Flink; an empty value turns that off                          |
-| `KAFKA_ROOM_STATS_TOPIC`, `KAFKA_ALERTS_TOPIC`  | `sensorgrid.room-stats`, `sensorgrid.alerts`  | the Flink job's results                                                                  |
-| `KAFKA_INGEST_GROUP`, `KAFKA_RESULTS_GROUP`     | `sensorgrid-ingest`, `sensorgrid-results`     | consumer groups                                                                          |
-| `KAFKA_IN_FLIGHT`                               | 10 × `INGEST_BATCH`                           | telegrams waiting for their batch per instance; also caps the batch size                 |
-| `KAFKA_RESULTS`                                 | `0`                                           | `1`: store the Flink job's room stats and alerts in MongoDB                              |
-| `KAFKA_CLIENT_ID`                               | `sensorgrid`                                  | prefix of the Kafka client ids                                                           |
-| `ROLLUP_MS`, `ROLLUP_LATE_HOURS`                | `0` (off), `3`                                | roll readings up by hour every N ms, recomputing the last hours ("Hourly rollups")       |
+| Variable                                          | Default                                       |                                                                                          |
+| ------------------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `PORT`                                            | `3000`                                        |                                                                                          |
+| `MONGODB_URI`                                     | required                                      |                                                                                          |
+| `ADMIN_TOKEN`                                     | required                                      | for `/tenants` and `/ingest/*`; 32+ characters when `NODE_ENV=production`                |
+| `RATE_LIMIT_PER_MIN`                              | `0` (off)                                     | requests per minute per client IP and pod; k8s sets 600                                  |
+| `TRUST_PROXY_HOPS`                                | `0`                                           | proxies in front, so the client IP comes from `X-Forwarded-For`                          |
+| `BODY_LIMIT`                                      | `16kb`                                        | largest JSON body                                                                        |
+| `LOG_FORMAT`, `ACCESS_LOG`                        | `text`, `0`                                   | `json`: one JSON object per line; `1`: log every request with its request id             |
+| `MQTT_URL`                                        | unset                                         | unset: API only, no ingest                                                               |
+| `MQTT_CLIENT_ID`                                  | unset                                         | set: a persistent session, so the broker queues while the ingest is down                 |
+| `MQTT_SHARE_GROUP`                                | unset                                         | set: instances in the group share the telegrams                                          |
+| `INGEST_ACK`                                      | `receipt`                                     | `after-write` holds each MQTT ack until the reading is stored                            |
+| `INGEST_BATCH`, `INGEST_FLUSH_MS`                 | `500`, `1000`                                 | write when the batch is full or this old                                                 |
+| `INGEST_SORT`                                     | `1`                                           | sort each batch by device before the insert                                              |
+| `INGEST_LAST_SEEN`                                | `1`                                           | keep each device's latest values on its document                                         |
+| `INGEST_DISCOVERED`                               | `1`                                           | list radios no tenant has commissioned ("Discovered radios")                             |
+| `INGEST_DEDUPE`, `INGEST_DEDUPE_MS`               | `none`                                        | `memory` (per instance, 2 s window) or `key` (unique key in MongoDB, 1 s slot)           |
+| `INGEST_MODE`, `COMPACT_MS`                       | `direct`, `0`                                 | `landing`: write to a plain collection and compact into the time series                  |
+| `INGEST_SOURCE`                                   | `mqtt`                                        | `amqp`: a RabbitMQ queue ("RabbitMQ ingest"); `kafka`: a Kafka topic ("Kafka and Flink") |
+| `AMQP_URL`                                        | unset                                         | required with `amqp`                                                                     |
+| `AMQP_QUEUE`, `AMQP_PREFETCH`                     | `sensorgrid.telegrams`, 10 × `INGEST_BATCH`   | the queue, and how many unacked telegrams a consumer holds                               |
+| `KAFKA_BROKERS`                                   | unset                                         | comma-separated; required with `kafka` or `KAFKA_RESULTS=1`                              |
+| `KAFKA_TELEGRAMS_TOPIC`, `KAFKA_READINGS_TOPIC`   | `sensorgrid.telegrams`, `sensorgrid.readings` | readings are published for Flink; an empty value turns that off                          |
+| `KAFKA_ROOM_STATS_TOPIC`, `KAFKA_ALERTS_TOPIC`    | `sensorgrid.room-stats`, `sensorgrid.alerts`  | the Flink job's results                                                                  |
+| `KAFKA_INGEST_GROUP`, `KAFKA_RESULTS_GROUP`       | `sensorgrid-ingest`, `sensorgrid-results`     | consumer groups                                                                          |
+| `KAFKA_IN_FLIGHT`                                 | 10 × `INGEST_BATCH`                           | telegrams waiting for their batch per instance; also caps the batch size                 |
+| `KAFKA_RESULTS`                                   | `0`                                           | `1`: store the Flink job's room stats and alerts in MongoDB                              |
+| `KAFKA_CLIENT_ID`                                 | `sensorgrid`                                  | prefix of the Kafka client ids                                                           |
+| `ROLLUP_MS`, `ROLLUP_LATE_HOURS`                  | `0` (off), `3`                                | roll readings up by hour every N ms, recomputing the last hours ("Hourly rollups")       |
+| `WEBHOOKS_SEND`, `WEBHOOKS_POLL_MS`               | `1`, `5000`                                   | this process sends due webhooks, looking for retries this often ("Webhooks")             |
+| `WEBHOOKS_RETRY_BASE_MS`, `WEBHOOKS_MAX_ATTEMPTS` | `10000`, `30`                                 | retry after base × 2^(n−1), at most an hour apart; then give up                          |
+| `WEBHOOKS_TIMEOUT_MS`, `WEBHOOKS_REFRESH_MS`      | `10000`, `10000`                              | per attempt; how often each process rereads the webhooks                                 |
+| `WEBHOOKS_ALLOW_HTTP`, `WEBHOOKS_ALLOW_PRIVATE`   | `0`, `0`                                      | development and tests: `http://` URLs, loopback and private addresses                    |
 
 The bridge (`bun run start:bridge`) reads `MQTT_URL`, `KAFKA_BROKERS`, `PORT`, `LOG_FORMAT`, `MQTT_SHARE_GROUP` (default `kafka-bridge`) and `MQTT_CLIENT_ID` (default `kafka-bridge-<hostname>`; keep it stable, it names the persistent session). The Flink job reads `KAFKA_BROKERS`, the topic names, `ROOM_STATS_WINDOW_SECONDS` (300), `DOOR_OPEN_ALERT_SECONDS` (600), `OUT_OF_ORDERNESS_SECONDS` (30), `IDLENESS_SECONDS` (60) and `DEDUPE_TTL_SECONDS` (3600).
 
@@ -173,6 +180,27 @@ The ingest caches each device lookup for 30 s, so it doesn't query MongoDB per t
 - **Measured:** two app instances on one database (the e2e test does the same). The ingest side evicted the device a median 0.3 ms after the `DELETE` returned, 1.7 ms at worst over 30 deletes, on one machine. On k3s, with the simulator sending a device's telegrams through Mosquitto, the bridge and Kafka, the last reading the ingest pod stored had a timestamp 1.1 s before the API pod recorded the delete. After the restore, the first one came 36 ms before the restore was recorded: it was still on its way through the bridge and Kafka.
 - **When a change is missed.** If the write fails, other pods fall back to the 30 s expiry, which stays as the backstop. If a pod's cursor dies (MongoDB restarted, or the collection wrapped past it), the pod empties its whole device cache when it reconnects, because it can't know what it missed.
 - **Why not Redis pub/sub or Kafka.** MongoDB is the one store every pod already talks to, and the network policies already allow it. A tenth of a millisecond doesn't need a broker.
+
+## Webhooks
+
+A tenant registers a URL and a rule, such as `co2Ppm > 1000`, for all its devices or one. When a device's readings cross it, the app POSTs `threshold.crossed`; when they drop back, `threshold.cleared`. Once per crossing, not with every reading above the threshold.
+
+```bash
+curl -H "x-api-key: $KEY" -H 'content-type: application/json' localhost:3000/webhooks \
+  -d '{"url": "https://example.com/hook", "field": "co2Ppm", "op": ">", "threshold": 1000}'
+# → {"id": "...", ..., "secret": "whsec_..."}   the secret is shown this once
+curl -H "x-api-key: $KEY" localhost:3000/webhooks/<id>/deliveries      # every delivery, its attempts and last status
+curl -X DELETE -H "x-api-key: $KEY" localhost:3000/webhooks/<id>
+```
+
+The body is `{"type": "threshold.crossed", "timestamp": ..., "data": {"webhookId", "deviceId", "field", "op", "threshold", "value", "at"}}`, where `at` is the reading's time.
+
+- **Signed as Standard Webhooks.** Headers `webhook-id`, `webhook-timestamp`, and `webhook-signature: v1,<base64 HMAC-SHA256 of "id.timestamp.body">`, keyed with the webhook's secret. A receiver checks it with any Standard Webhooks library (or `@VerifyWebhook()` in Nest), rejects old timestamps, and skips an id it has already seen. A unit test checks the signature against `@nestjs/webhooks`'s own signer. The secret is stored as is, unlike API keys (hashed), because signing needs it.
+- **A crossing is found once, by one pod.** After each stored batch, the ingest checks its readings against the tenants' rules, held in memory: with no webhooks there is no query at all. Each webhook keeps its last answer per device in `webhook_states`. A change of answer is one conditional upsert (other answer, older reading), so of two pods that see the same crossing, one wins and the other's insert hits the duplicate `_id`. A late reading older than the stored one can't flip it back. The e2e test runs the check ten times at once and gets one delivery.
+- **Retries with backoff.** Each crossing becomes a document in `webhook_deliveries`, the queue and the log at once. A sender leases due ones with `findOneAndUpdate`, POSTs, and records the outcome only if it still holds the lease. A non-2xx answer or no answer is retried after 10 s, 20 s, 40 s and so on, at most an hour apart, with jitter, 30 attempts in all (about 20 hours), always with the same `webhook-id` and body. A crash mid-attempt leaves the lease to expire, and the delivery is sent again. Deliveries are independent, so a `cleared` can arrive before a `crossed` that is being retried (the e2e test sees it happen): a receiver orders them by `data.at`. The log is kept 7 days.
+- **No requests into the network.** The tenant chooses the URL, so a URL that points at MongoDB, the cluster, or a cloud metadata address must not be called. The HTTP request is `@nestjs/webhooks`'s `HttpWebhookTransport`: https only, no credentials in the URL, every address the host resolves to checked (loopback, private, link-local and metadata refused), the socket pinned to the address that was checked (so DNS can't answer differently the second time), redirects not followed, and the answer cut at 4 KB. A refused address fails the delivery without retries. On k8s the network policy lets only the ingest pods out, and only to public addresses on port 443.
+- **Why not all of `@nestjs/webhooks`.** It has endpoints, fan-out, retries, a delivery log and auto-disabling, but its stores are PostgreSQL and MySQL, and its messages travel through `@nestjs/outbox`, which needs transactions (a standalone `mongod` has none). A MongoDB store would be over 30 methods across the two packages. The queue here is three small collections, and the parts that are hard to get right (the address checks and signing) come from the package or are checked against it.
+- **Limits.** 20 webhooks per tenant. A crossing in a batch whose check fails (MongoDB unreachable just after the insert) is not sent: the check runs after the batch is acknowledged, so it can never fail or redeliver stored readings. A new or deleted webhook takes effect on its own pod at once and on the others within `WEBHOOKS_REFRESH_MS` (10 s). Pending deliveries of a deleted webhook fail with "webhook deleted".
 
 ## Hourly rollups
 
@@ -700,43 +728,46 @@ Still a single-node lab, on purpose:
 
 ## Where each NestJS idea lives
 
-| Idea                                                                                                            | Where                                                                                                                               |
-| --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| One module per feature; export only what others inject                                                          | `src/*/*.module.ts`, root in `src/app.module.ts`                                                                                    |
-| Controllers do HTTP only and return response DTOs, never database documents                                     | `src/devices/devices.controller.ts`, `DeviceDto.from` in `src/devices/dto.ts`                                                       |
-| Services hold the rules, with constructor injection                                                             | `src/devices/devices.service.ts`, `src/readings/readings.service.ts`                                                                |
-| Validation: DTOs with class-validator, a global `ValidationPipe` registered as `APP_PIPE` (so tests get it too) | `src/*/dto.ts`, `src/app.module.ts`                                                                                                 |
-| Typed config with `registerAs`, validated at startup                                                            | `src/config/`                                                                                                                       |
-| Guards and a custom parameter decorator                                                                         | `src/common/api-key.guard.ts`, `src/common/admin.guard.ts`                                                                          |
-| Lifecycle hooks: connect on start, flush on shutdown, `enableShutdownHooks()`                                   | `src/ingest/mqtt-listener.ts`, `src/ingest/telegram-processor.ts`, `src/main.ts`                                                    |
-| A scheduled job whose interval comes from config: `SchedulerRegistry.addInterval`                               | `src/readings/readings-rollup.ts`                                                                                                   |
-| Events inside the app: `EventEmitter2.emitAsync` and `@OnEvent`, relayed to other pods                          | `DevicesService`, `TelegramProcessor.evict`, `src/devices/device-events.ts`                                                         |
-| OpenAPI from decorators, typed responses, every error documented with one shared schema                         | `@ApiProperty`, `@ApiOkResponse`, `@ApiNotFoundResponse` etc., `src/common/error-response.dto.ts`, `SwaggerModule` in `src/main.ts` |
-| Liveness and readiness                                                                                          | `src/health/health.controller.ts`                                                                                                   |
-| A second entry point with its own small module (no database), from the same code and image                      | `src/bridge.ts`, `src/bridge/bridge.module.ts`                                                                                      |
-| Consumers that commit only finished work: AMQP acks per message, Kafka offsets per partition                    | `src/ingest/amqp-consumer.ts`, `src/common/kafka.ts` (`ConsumeLoop`)                                                                |
-| Testing the whole app against a real database                                                                   | `test/tenancy.e2e-spec.ts`, env in `test/e2e-env.ts`                                                                                |
+| Idea                                                                                                                   | Where                                                                                                                               |
+| ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| One module per feature; export only what others inject                                                                 | `src/*/*.module.ts`, root in `src/app.module.ts`                                                                                    |
+| Controllers do HTTP only and return response DTOs, never database documents                                            | `src/devices/devices.controller.ts`, `DeviceDto.from` in `src/devices/dto.ts`                                                       |
+| Services hold the rules, with constructor injection                                                                    | `src/devices/devices.service.ts`, `src/readings/readings.service.ts`                                                                |
+| Validation: DTOs with class-validator, a global `ValidationPipe` registered as `APP_PIPE` (so tests get it too)        | `src/*/dto.ts`, `src/app.module.ts`                                                                                                 |
+| Typed config with `registerAs`, validated at startup                                                                   | `src/config/`                                                                                                                       |
+| Guards and a custom parameter decorator                                                                                | `src/common/api-key.guard.ts`, `src/common/admin.guard.ts`                                                                          |
+| Lifecycle hooks: connect on start, flush on shutdown, `enableShutdownHooks()`                                          | `src/ingest/mqtt-listener.ts`, `src/ingest/telegram-processor.ts`, `src/main.ts`                                                    |
+| A scheduled job whose interval comes from config: `SchedulerRegistry.addInterval`                                      | `src/readings/readings-rollup.ts`                                                                                                   |
+| Part of a first-party package on its own: `HttpWebhookTransport` from `@nestjs/webhooks`, without its module or stores | `src/webhooks/webhook-sender.ts`                                                                                                    |
+| Events inside the app: `EventEmitter2.emitAsync` and `@OnEvent`, relayed to other pods                                 | `DevicesService`, `TelegramProcessor.evict`, `src/devices/device-events.ts`                                                         |
+| OpenAPI from decorators, typed responses, every error documented with one shared schema                                | `@ApiProperty`, `@ApiOkResponse`, `@ApiNotFoundResponse` etc., `src/common/error-response.dto.ts`, `SwaggerModule` in `src/main.ts` |
+| Liveness and readiness                                                                                                 | `src/health/health.controller.ts`                                                                                                   |
+| A second entry point with its own small module (no database), from the same code and image                             | `src/bridge.ts`, `src/bridge/bridge.module.ts`                                                                                      |
+| Consumers that commit only finished work: AMQP acks per message, Kafka offsets per partition                           | `src/ingest/amqp-consumer.ts`, `src/common/kafka.ts` (`ConsumeLoop`)                                                                |
+| Testing the whole app against a real database                                                                          | `test/tenancy.e2e-spec.ts`, env in `test/e2e-env.ts`                                                                                |
 
 ## Where each MongoDB idea lives
 
-| Idea                                                                                         | Where                                                         |
-| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| Schema classes with `@Schema`/`@Prop` (Mongoose)                                             | `src/*/*.schema.ts`                                           |
-| Unique index, with the duplicate-key error mapped to 409 instead of checking first           | `device.schema.ts`, `DevicesService.commission`               |
-| Soft delete: a partial unique index (`deletedAt: null`), so only live devices must be unique | `device.schema.ts`, `DevicesService.remove`/`restore`         |
-| Replacing an index: Mongoose builds new ones but never drops old ones                        | `DevicesService.onModuleInit`                                 |
-| Every query scoped to the tenant, so another tenant's device is simply not found             | `DevicesService`, `ReadingsService`                           |
-| **Time-series collection** (`timeField`, `metaField`, `granularity`, TTL)                    | `src/readings/reading.schema.ts`                              |
-| Compound indexes that match the queries                                                      | bottom of `reading.schema.ts` and `device.schema.ts`          |
-| Aggregation: `$match` → `$group` by `$dateTrunc` → `$sort`, with the field name whitelisted  | `ReadingsService.series`                                      |
-| Batched writes: unordered `insertMany`, `bulkWrite`                                          | `ReadingsWriter.insertBatch`, `DevicesService.recordLastSeen` |
-| Counting upserts from several writers: `$inc`, `$min`, `$max` with `upsert`                  | `DiscoveredDevicesService.record`                             |
-| An anti-join: `$lookup` with a pipeline, then `$match` on an empty array                     | `DiscoveredDevicesService.list`                               |
-| A rollup with `$merge` (`on` a unique index, `whenMatched: 'replace'`), and a lease          | `ReadingsRollup`, used by `ReadingsService.series`            |
-| A capped collection and a tailable cursor as a message bus between pods (no replica set)     | `DeviceEventsRelay` in `src/devices/device-events.ts`         |
-| A unique key beside a time series, which can't have one                                      | `ReadingsWriter.claimKeys`                                    |
-| Idempotent writes of at-least-once input: upsert by the producer's id                        | `AnalyticsService.saveRoomStats`/`saveAlert`                  |
-| `.lean()` and projections on read paths                                                      | `devices.service.ts`, `readings.service.ts`                   |
+| Idea                                                                                                      | Where                                                         |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Schema classes with `@Schema`/`@Prop` (Mongoose)                                                          | `src/*/*.schema.ts`                                           |
+| Unique index, with the duplicate-key error mapped to 409 instead of checking first                        | `device.schema.ts`, `DevicesService.commission`               |
+| Soft delete: a partial unique index (`deletedAt: null`), so only live devices must be unique              | `device.schema.ts`, `DevicesService.remove`/`restore`         |
+| Replacing an index: Mongoose builds new ones but never drops old ones                                     | `DevicesService.onModuleInit`                                 |
+| Every query scoped to the tenant, so another tenant's device is simply not found                          | `DevicesService`, `ReadingsService`                           |
+| **Time-series collection** (`timeField`, `metaField`, `granularity`, TTL)                                 | `src/readings/reading.schema.ts`                              |
+| Compound indexes that match the queries                                                                   | bottom of `reading.schema.ts` and `device.schema.ts`          |
+| Aggregation: `$match` → `$group` by `$dateTrunc` → `$sort`, with the field name whitelisted               | `ReadingsService.series`                                      |
+| Batched writes: unordered `insertMany`, `bulkWrite`                                                       | `ReadingsWriter.insertBatch`, `DevicesService.recordLastSeen` |
+| Counting upserts from several writers: `$inc`, `$min`, `$max` with `upsert`                               | `DiscoveredDevicesService.record`                             |
+| An anti-join: `$lookup` with a pipeline, then `$match` on an empty array                                  | `DiscoveredDevicesService.list`                               |
+| A rollup with `$merge` (`on` a unique index, `whenMatched: 'replace'`), and a lease                       | `ReadingsRollup`, used by `ReadingsService.series`            |
+| A job queue: lease with `findOneAndUpdate`, outcome fenced by the lease owner, backoff in `nextAttemptAt` | `WebhookSender`                                               |
+| Edge detection across writers: a conditional upsert whose duplicate-key error means "no change"           | `WebhooksService.transition`                                  |
+| A capped collection and a tailable cursor as a message bus between pods (no replica set)                  | `DeviceEventsRelay` in `src/devices/device-events.ts`         |
+| A unique key beside a time series, which can't have one                                                   | `ReadingsWriter.claimKeys`                                    |
+| Idempotent writes of at-least-once input: upsert by the producer's id                                     | `AnalyticsService.saveRoomStats`/`saveAlert`                  |
+| `.lean()` and projections on read paths                                                                   | `devices.service.ts`, `readings.service.ts`                   |
 
 Look inside with `docker compose exec mongo mongosh sensorgrid`, then for example `db.readings.find().limit(3)` and `db.readings.getIndexes()`. To see whether the index is used: `db.readings.find({"meta.deviceId": "<eurid>"}).sort({ts:-1}).explain("executionStats")`.
 
@@ -747,7 +778,7 @@ Look inside with `docker compose exec mongo mongosh sensorgrid`, then for exampl
 3. **Discovered devices.** Instead of dropping unknown radios, keep a `discoveredDevices` collection (EURID, first and last seen, gateway, count) and add `GET /devices/discovered`. Use an upsert with `$setOnInsert` and `$inc`. _Done, with changes: "Discovered radios"._
 4. **Cache invalidation.** Deleting a device leaves it in the ingest cache for 30 s. Fix that with `@nestjs/event-emitter` (`device.deleted` → evict). _Done: "Device changes reach every pod"._
 5. **Rollups.** Fill a `readings_hourly` collection with `$merge` from a scheduled job (`@nestjs/schedule`) and use it in `series` for ranges over 2 days. Compare `explain()` before and after. _Done: "Hourly rollups"._
-6. **Webhooks.** Let a tenant register a URL and a threshold (for example `co2Ppm > 1000`) and POST when it's crossed. Sign the body with HMAC and retry with backoff.
+6. **Webhooks.** Let a tenant register a URL and a threshold (for example `co2Ppm > 1000`) and POST when it's crossed. Sign the body with HMAC and retry with backoff. _Done: "Webhooks"._
 7. **Dedupe in memory on Kafka.** The Kafka path keys telegrams by EURID, so all copies of one device's telegrams reach the same instance, and `INGEST_DEDUPE=memory` could replace the MongoDB key (bench section 6 shows why it can't with an MQTT shared subscription). Try it with three ingest pods. What happens to the window during a rebalance? _Answered under "Checked" in "Kafka and Flink"._
 8. **Sharding.** If `readings` were sharded, what would the shard key be, and why not `ts` alone?
 9. **Load.** Run `bun run demo:sim 2000` and watch `/ingest/stats`. What breaks first: the broker, Node's event loop, or MongoDB? Measure before changing anything.

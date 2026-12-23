@@ -15,7 +15,9 @@ import { DevicesService } from '@/devices/devices.service.js';
 import { TelegramProcessor } from '@/ingest/telegram-processor.js';
 import { Reading } from '@/readings/reading.schema.js';
 import { ReadingsRollup } from '@/readings/readings-rollup.js';
+import { WebhooksService } from '@/webhooks/webhooks.service.js';
 import { openApiConfig } from '@/openapi.js';
+import { signWebhook } from '@nestjs/webhooks/testing';
 
 describe('tenant isolation (e2e)', () => {
   let app: NestExpressApplication;
@@ -428,6 +430,201 @@ describe('tenant isolation (e2e)', () => {
     } finally {
       await other.close();
     }
+  });
+
+  it('POSTs a signed webhook when a threshold is crossed and cleared, retrying failures', async () => {
+    // The tenant's endpoint: fails the first request, then accepts.
+    const received: { headers: Headers; body: string }[] = [];
+    const receiver = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: async (req) => {
+        received.push({ headers: req.headers, body: await req.text() });
+        return new Response(null, {
+          status: received.length === 1 ? 500 : 204,
+        });
+      },
+    });
+    try {
+      const http = request(server());
+      const tenant = (
+        await http.post('/tenants').set(admin).send({ name: 'W' }).expect(201)
+      ).body as Tenant;
+      const other = (
+        await http.post('/tenants').set(admin).send({ name: 'X' }).expect(201)
+      ).body as Tenant;
+      const key = { 'x-api-key': tenant.apiKey };
+      await http
+        .post('/devices')
+        .set(key)
+        .send({ eurid: '05AC0201', eep: 'A5-09-04', name: 'Room 1 air' })
+        .expect(201);
+      await http
+        .post('/devices')
+        .set(key)
+        .send({ eurid: '05AC0202', eep: 'A5-02-05', name: 'Room 1 temp' })
+        .expect(201);
+      const url = `http://127.0.0.1:${receiver.port}/hook`;
+      const bad = await http
+        .post('/webhooks')
+        .set(key)
+        .send({
+          url,
+          field: 'co2Ppm',
+          op: '>',
+          threshold: 1000,
+          deviceId: '05AC0202',
+        })
+        .expect(400);
+      expect((bad.body as { message: string }).message).toContain(
+        'A5-02-05 has no co2Ppm',
+      );
+      const hook = (
+        await http
+          .post('/webhooks')
+          .set(key)
+          .send({ url, field: 'co2Ppm', op: '>', threshold: 1000 })
+          .expect(201)
+      ).body as { id: string; secret: string };
+      expect(hook.secret).toStartWith('whsec_');
+      const listed = (await http.get('/webhooks').set(key).expect(200))
+        .body as Record<string, unknown>[];
+      expect(listed).toHaveLength(1);
+      expect(listed[0].secret).toBeUndefined();
+
+      // CO2 is DB2 * 10 ppm: 800, 1200 | 1300, 700, in two batches.
+      const processor = app.get(TelegramProcessor);
+      const co2 = (ppm: number, second: number) =>
+        processor.handle(
+          'gw-1',
+          JSON.stringify({
+            senderId: '05AC0201',
+            rorg: 'A5',
+            data: `64${(ppm / 10).toString(16).padStart(2, '0')}3208`,
+            receivedAt: `2026-12-23T10:00:0${second}.000Z`,
+          }),
+        );
+      await Promise.all([co2(800, 0), co2(1200, 1), processor.flush()]);
+      await Promise.all([co2(1300, 2), co2(700, 3), processor.flush()]);
+      await processor.flush(); // the second batch's check has run
+      for (let i = 0; i < 100 && received.length < 3; i++)
+        await new Promise((r) => setTimeout(r, 20));
+
+      // crossed (500), then the cleared and the crossed's retry, in either order:
+      // deliveries are independent, so a receiver orders them by data.at.
+      expect(received).toHaveLength(3);
+      const retry = received.findLastIndex(
+        (r) =>
+          r.headers.get('webhook-id') === received[0].headers.get('webhook-id'),
+      );
+      expect(retry).toBeGreaterThan(0);
+      type Sent = { type: string; data: Record<string, unknown> };
+      const bodies = received.map((r) => JSON.parse(r.body) as Sent);
+      expect(bodies.map((b) => [b.type, b.data.value]).sort()).toEqual([
+        ['threshold.cleared', 700],
+        ['threshold.crossed', 1200],
+        ['threshold.crossed', 1200],
+      ]);
+      expect(bodies[0].data).toMatchObject({
+        webhookId: hook.id,
+        deviceId: '05AC0201',
+        field: 'co2Ppm',
+        op: '>',
+        threshold: 1000,
+        at: '2026-12-23T10:00:01.000Z',
+      });
+      // The retry is the same message: same id, same body.
+      expect(received[retry].body).toBe(received[0].body);
+      for (const r of received) {
+        const expected = signWebhook({
+          scheme: 'standard',
+          secret: hook.secret,
+          payload: r.body,
+          id: r.headers.get('webhook-id')!,
+          timestamp: new Date(
+            Number(r.headers.get('webhook-timestamp')) * 1000,
+          ),
+        });
+        expect(r.headers.get('webhook-signature')).toBe(
+          expected.headers['webhook-signature'],
+        );
+      }
+
+      const log = (
+        await http.get(`/webhooks/${hook.id}/deliveries`).set(key).expect(200)
+      ).body as {
+        type: string;
+        status: string;
+        attempts: number;
+        lastStatus: number;
+      }[];
+      expect(
+        log.map((d) => [d.type, d.status, d.attempts, d.lastStatus]),
+      ).toEqual([
+        ['threshold.cleared', 'delivered', 1, 204],
+        ['threshold.crossed', 'delivered', 2, 204],
+      ]);
+      await http
+        .get(`/webhooks/${hook.id}/deliveries`)
+        .set('x-api-key', other.apiKey)
+        .expect(404);
+      await http
+        .delete(`/webhooks/${hook.id}`)
+        .set('x-api-key', other.apiKey)
+        .expect(404);
+      await http.delete(`/webhooks/${hook.id}`).set(key).expect(204);
+      expect((await http.get('/webhooks').set(key).expect(200)).body).toEqual(
+        [],
+      );
+    } finally {
+      await receiver.stop(true);
+    }
+  });
+
+  it('queues one crossing when several pods check the same readings at once', async () => {
+    const http = request(server());
+    const tenant = (
+      await http.post('/tenants').set(admin).send({ name: 'Y' }).expect(201)
+    ).body as Tenant;
+    const hook = (
+      await http
+        .post('/webhooks')
+        .set('x-api-key', tenant.apiKey)
+        .send({
+          url: 'https://example.invalid/',
+          field: 'co2Ppm',
+          op: '>',
+          threshold: 1000,
+        })
+        .expect(201)
+    ).body as { id: string };
+    const webhooks = app.get(WebhooksService);
+    const reading = (co2Ppm: number, ts: string) =>
+      ({
+        ts: new Date(ts),
+        meta: {
+          tenantId: new mongoose.Types.ObjectId(tenant.id),
+          deviceId: '05AC0301',
+          eep: 'A5-09-04',
+        },
+        values: { co2Ppm },
+      }) as unknown as Reading;
+    const batch = [reading(1500, '2026-12-23T11:00:00.000Z')];
+    // Ten "pods" at once, then a late reading older than the crossing.
+    await Promise.all(
+      Array.from({ length: 10 }, () => webhooks.evaluate(batch)),
+    );
+    await webhooks.evaluate([reading(500, '2026-12-23T10:59:59.000Z')]);
+    const conn = app.get<Connection>(getConnectionToken());
+    const queued = await conn
+      .collection<{ type: string }>('webhook_deliveries')
+      .find({ webhookId: new mongoose.Types.ObjectId(hook.id) })
+      .toArray();
+    expect(queued.map((d) => d.type)).toEqual(['threshold.crossed']);
+    await http
+      .delete(`/webhooks/${hook.id}`)
+      .set('x-api-key', tenant.apiKey)
+      .expect(204);
   });
 
   it('serves long series from the hourly rollup, with the same numbers', async () => {
