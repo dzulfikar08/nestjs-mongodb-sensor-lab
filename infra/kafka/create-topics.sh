@@ -1,15 +1,16 @@
 #!/bin/sh
 # Creates the Kafka path's topics (README "Kafka and Flink"). Idempotent: run by
 # docker compose (kafka-topics) and by the k8s Job in k8s/overlays/kafka.
-#   KAFKA_BOOTSTRAP  broker to talk to, e.g. kafka:9092
+#   KAFKA_BOOTSTRAP    broker to talk to, e.g. kafka:9092
+#   KAFKA_REPLICATION  replicas per partition (default 1)
 # Auto-creation is off on the broker, so a typo in a topic name fails instead of
 # quietly writing somewhere new.
 #
 # Partitions cap how many consumers of one group can work in parallel: 6 telegram
 # partitions = up to 6 ingest pods, Flink parallelism up to 6 on readings.
 # Everything is keyed by device (results by room or device), so per-device order holds
-# within a partition. Replication factor 1: there is one broker here; production runs
-# three with min.insync.replicas=2.
+# within a partition. KAFKA_REPLICATION is 3 on k8s (three brokers, min.insync.replicas
+# 2 set on the brokers) and 1 in docker compose (one broker).
 set -eu
 bin=/opt/kafka/bin
 until $bin/kafka-broker-api-versions.sh --bootstrap-server "$KAFKA_BOOTSTRAP" >/dev/null 2>&1; do
@@ -17,7 +18,7 @@ until $bin/kafka-broker-api-versions.sh --bootstrap-server "$KAFKA_BOOTSTRAP" >/
 done
 topic() {
   $bin/kafka-topics.sh --bootstrap-server "$KAFKA_BOOTSTRAP" --create --if-not-exists \
-    --topic "$1" --partitions "$2" --replication-factor 1 --config "retention.ms=$3"
+    --topic "$1" --partitions "$2" --replication-factor "${KAFKA_REPLICATION:-1}" --config "retention.ms=$3"
 }
 DAY=86400000
 topic sensorgrid.telegrams 6 $((7 * DAY))  # raw, as gateways sent them: replayable for a week

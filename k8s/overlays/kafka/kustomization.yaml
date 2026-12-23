@@ -102,6 +102,6 @@ patches:
   - target: { kind: HorizontalPodAutoscaler, name: sensorgrid-ingest }
     patch: |-
       - { op: replace, path: /spec/minReplicas, value: 1 }
-  - target: { kind: PodDisruptionBudget }
+  - target: { kind: PodDisruptionBudget, name: sensorgrid-.* }
     patch: |-
       - { op: replace, path: /spec/minAvailable, value: 0 }

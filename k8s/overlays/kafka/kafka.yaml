@@ -1,6 +1,10 @@
-# One Kafka node in KRaft mode (broker and controller in one process, no ZooKeeper).
-# Clients bootstrap from kafka:9092. A lab size: production runs three or more brokers
-# (replication factor 3, min.insync.replicas 2) and separate controllers.
+# Three Kafka nodes in KRaft mode, each a broker and a controller in one process (no
+# ZooKeeper). Every topic has 3 replicas and needs 2 in sync to accept a write
+# (min.insync.replicas=2; the producers send acks=all), so one node can stop without
+# losing an acknowledged write or stopping writes. All three run on Kiri's one node: this
+# covers a broker crashing or its volume failing, not the machine. Production would also
+# spread them over nodes or zones and might run the controllers separately.
+# Clients bootstrap from kafka:9092 (any node answers).
 apiVersion: v1
 kind: Service
 metadata:
@@ -19,7 +23,8 @@ metadata:
   name: kafka
 spec:
   serviceName: kafka
-  replicas: 1
+  replicas: 3
+  podManagementPolicy: Parallel # the controllers need each other to form a quorum
   selector:
     matchLabels: { app: kafka }
   template:
@@ -37,42 +42,50 @@ spec:
       containers:
         - name: kafka
           image: apache/kafka:4.2.2@sha256:1213eb3943d551e5ed1fca7a4e109001cee35770b66a02a0c37a8964efe09b69
+          # Node id and advertised address come from the pod's ordinal (kafka-0 is node 1).
+          command:
+            - /bin/sh
+            - -c
+            - >-
+              export KAFKA_NODE_ID=$((${HOSTNAME##*-} + 1))
+              KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://$HOSTNAME.kafka:9092 &&
+              exec /__cacert_entrypoint.sh /etc/kafka/docker/run
           ports:
             - { name: broker, containerPort: 9092 }
             - { name: controller, containerPort: 9093 }
           env:
-            # Fixed, so the volume's metadata matches after a restart.
-            - { name: CLUSTER_ID, value: c2Vuc29yZ3JpZC1rYWZrYQ }
-            - { name: KAFKA_NODE_ID, value: '1' }
+            # Fixed, so the volumes' metadata matches after a restart. A new id from the
+            # one-node cluster's: these volumes were formatted fresh (README "Kafka").
+            - { name: CLUSTER_ID, value: c2Vuc29yZ3JpZC1rYWZrYTM }
             - { name: KAFKA_PROCESS_ROLES, value: 'broker,controller' }
             - {
                 name: KAFKA_CONTROLLER_QUORUM_VOTERS,
-                value: '1@kafka-0.kafka:9093',
+                value: '1@kafka-0.kafka:9093,2@kafka-1.kafka:9093,3@kafka-2.kafka:9093',
               }
             - { name: KAFKA_CONTROLLER_LISTENER_NAMES, value: CONTROLLER }
             - {
                 name: KAFKA_LISTENERS,
                 value: 'PLAINTEXT://:9092,CONTROLLER://:9093',
               }
-            - {
-                name: KAFKA_ADVERTISED_LISTENERS,
-                value: 'PLAINTEXT://kafka-0.kafka:9092',
-              }
             - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
               value: 'PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT'
             - { name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: 'false' }
-            - { name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: '1' }
+            - { name: KAFKA_DEFAULT_REPLICATION_FACTOR, value: '3' }
+            - { name: KAFKA_MIN_INSYNC_REPLICAS, value: '2' }
+            - { name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: '3' }
             - {
                 name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR,
-                value: '1',
+                value: '3',
               }
-            - { name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: '1' }
+            - { name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: '2' }
+            # An out-of-sync replica never becomes leader: that would drop acked writes.
+            - { name: KAFKA_UNCLEAN_LEADER_ELECTION_ENABLE, value: 'false' }
             - { name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS, value: '0' }
             - { name: KAFKA_LOG_DIRS, value: /var/lib/kafka/data }
-            - { name: KAFKA_HEAP_OPTS, value: '-Xms512m -Xmx512m' }
+            - { name: KAFKA_HEAP_OPTS, value: '-Xms384m -Xmx384m' }
           resources:
-            requests: { cpu: 100m, memory: 768Mi }
-            limits: { memory: 1Gi }
+            requests: { cpu: 100m, memory: 640Mi }
+            limits: { memory: 896Mi }
           readinessProbe:
             tcpSocket: { port: broker }
             periodSeconds: 5
@@ -84,12 +97,23 @@ spec:
             allowPrivilegeEscalation: false
             capabilities: { drop: [ALL] }
           volumeMounts:
-            - { name: data, mountPath: /var/lib/kafka/data }
+            - { name: log, mountPath: /var/lib/kafka/data }
   volumeClaimTemplates:
-    - metadata: { name: data }
+    - metadata: { name: log }
       spec:
         accessModes: [ReadWriteOnce]
         resources: { requests: { storage: 2Gi } }
+---
+# Node drains and other voluntary evictions take one broker at a time: two keep the
+# controller quorum and min.insync.replicas.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kafka
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: kafka }
 ---
 # Creates the topics (infra/kafka/create-topics.sh, the same script docker compose
 # runs). Idempotent; a Job's spec can't change, so delete it to run a changed one.
@@ -116,6 +140,7 @@ spec:
           command: [/bin/sh, /scripts/create-topics.sh]
           env:
             - { name: KAFKA_BOOTSTRAP, value: 'kafka:9092' }
+            - { name: KAFKA_REPLICATION, value: '3' }
             - { name: KAFKA_HEAP_OPTS, value: '-Xmx128m' }
           resources:
             requests: { cpu: 50m, memory: 192Mi }
