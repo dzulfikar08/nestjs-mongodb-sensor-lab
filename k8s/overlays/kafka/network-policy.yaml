@@ -133,6 +133,33 @@ spec:
       ports: [{ port: 9249 }]
     - to: [{ podSelector: { matchLabels: { app: kafka-exporter } } }]
       ports: [{ port: 9308 }]
+    - to: [{ podSelector: { matchLabels: { app: alertmanager } } }]
+      ports: [{ port: 9093 }]
+---
+# Alertmanager takes alerts from Prometheus (its web UI is open in the namespace too) and
+# sends them to Telegram's API, the one connection out of the cluster.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alertmanager
+spec:
+  podSelector:
+    matchLabels: { app: alertmanager }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports: [{ port: 9093 }]
+  egress:
+    - to:
+        [
+          {
+            ipBlock:
+              {
+                cidr: 0.0.0.0/0,
+                except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16],
+              },
+          },
+        ]
+      ports: [{ port: 443 }]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

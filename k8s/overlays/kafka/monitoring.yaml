@@ -1,7 +1,7 @@
 # Metrics and alerts for the Kafka path: Prometheus (prometheus.yml, alerts.yml), fed by
 # Flink's Prometheus reporter and by kafka-exporter for consumer lag. Firing alerts show
-# on Prometheus's Alerts page (Skaffold forwards it to localhost:9094). There's no
-# Alertmanager: in production it would page someone.
+# on Prometheus's Alerts page (Skaffold forwards it to localhost:9094), and Alertmanager
+# sends them to Telegram (alertmanager.yml; its page is on localhost:9095).
 apiVersion: v1
 kind: Service
 metadata:
@@ -128,3 +128,63 @@ spec:
       volumes:
         - { name: config, configMap: { name: prometheus-config } }
         - { name: data, emptyDir: { sizeLimit: 1Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager
+spec:
+  selector: { app: alertmanager }
+  ports:
+    - { name: web, port: 9093 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alertmanager
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: alertmanager }
+  template:
+    metadata:
+      labels: { app: alertmanager }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: alertmanager
+          image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+          args:
+            - --config.file=/etc/alertmanager/alertmanager.yml
+            - --storage.path=/alertmanager
+            - --cluster.listen-address= # one replica: no gossip port
+          ports:
+            - { name: web, containerPort: 9093 }
+          readinessProbe:
+            httpGet: { path: /-/ready, port: web }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: config, mountPath: /etc/alertmanager }
+            - {
+                name: telegram,
+                mountPath: /etc/alertmanager/telegram,
+                readOnly: true,
+              }
+            - { name: data, mountPath: /alertmanager }
+      volumes:
+        - { name: config, configMap: { name: alertmanager-config } }
+        - { name: telegram, secret: { secretName: alertmanager-telegram } }
+        - { name: data, emptyDir: { sizeLimit: 64Mi } }
