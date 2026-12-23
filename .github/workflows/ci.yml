@@ -64,11 +64,16 @@ jobs:
           docker run -d --name schema-registry --network host \
             -e KARAPACE_KARAPACE_REGISTRY=true -e KARAPACE_KARAPACE_REST=false \
             -e KARAPACE_HOST=127.0.0.1 -e KARAPACE_PORT=8081 \
+            -e KARAPACE_ADVERTISED_HOSTNAME=127.0.0.1 \
             -e KARAPACE_BOOTSTRAP_URI=localhost:9092 -e KARAPACE_TOPIC_NAME=_schemas \
             -e KARAPACE_REPLICATION_FACTOR=1 -e KARAPACE_COMPATIBILITY=BACKWARD \
             "$IMAGE" python3 -m karapace
+          # Healthy isn't ready: a new instance refuses writes ("Error while forwarding the
+          # request to the master") until it has elected itself, so wait for a registration.
           for i in $(seq 1 60); do
-            curl -sf http://127.0.0.1:8081/_health >/dev/null && exit 0
+            curl -sf -X POST -H 'Content-Type: application/vnd.schemaregistry.v1+json' \
+              -d '{"schema": "\"string\""}' \
+              http://127.0.0.1:8081/subjects/ci-ready-value/versions >/dev/null && exit 0
             sleep 2
           done
           docker logs schema-registry
