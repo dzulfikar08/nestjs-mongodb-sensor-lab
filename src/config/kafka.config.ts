@@ -18,6 +18,8 @@ export const kafkaConfig = registerAs('kafka', () => {
   const brokers = optional(process.env, 'KAFKA_BROKERS');
   const saslUsername = optional(process.env, 'KAFKA_SASL_USERNAME');
   const tlsCaFile = optional(process.env, 'KAFKA_TLS_CA_FILE');
+  const registryUrl = optional(process.env, 'SCHEMA_REGISTRY_URL');
+  const registryUser = optional(process.env, 'SCHEMA_REGISTRY_USERNAME');
   return {
     // Required when something here uses Kafka, so a missing value stops the app
     // instead of ingesting nothing.
@@ -48,6 +50,21 @@ export const kafkaConfig = registerAs('kafka', () => {
       : undefined,
     tls: flag(process.env, 'KAFKA_TLS', tlsCaFile !== undefined),
     tlsCaFile,
+    // A Confluent-compatible schema registry (Karapace on k3s): the readings, room stats
+    // and alerts are then Avro (schemas/), registered under <topic>-value. Unset: JSON,
+    // as in docker compose and the benchmarks. SCHEMA_REGISTRY_CA_FILE is a PEM CA to
+    // trust for an https URL (applied on Bun, which the image runs; on Node use
+    // NODE_EXTRA_CA_CERTS).
+    schemaRegistry: registryUrl
+      ? {
+          url: registryUrl.replace(/\/+$/, ''),
+          username: registryUser,
+          password: registryUser
+            ? required(process.env, 'SCHEMA_REGISTRY_PASSWORD')
+            : undefined,
+          caFile: optional(process.env, 'SCHEMA_REGISTRY_CA_FILE'),
+        }
+      : undefined,
     telegramsTopic:
       optional(process.env, 'KAFKA_TELEGRAMS_TOPIC') ?? 'sensorgrid.telegrams',
     // Readings the ingest decoded, for stream processing. Empty: not published.

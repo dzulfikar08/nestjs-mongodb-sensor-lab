@@ -61,4 +61,26 @@ class JobConfigTest {
                         "KAFKA_SASL_MECHANISM", "GSSAPI")))
         .hasMessageContaining("KAFKA_SASL_MECHANISM");
   }
+
+  @Test
+  void jsonUnlessASchemaRegistryIsSet() {
+    assertThat(JobConfig.fromEnv(Map.of("KAFKA_BROKERS", "k:9092")).schemaRegistry()).isNull();
+    Map<String, String> env =
+        Map.of(
+            "KAFKA_BROKERS", "k:9092",
+            "SCHEMA_REGISTRY_URL", "https://schema-registry:8081",
+            "SCHEMA_REGISTRY_USERNAME", "flink",
+            "SCHEMA_REGISTRY_CA_FILE", "/etc/kafka/ca/ca.crt");
+    assertThatThrownBy(() -> JobConfig.fromEnv(env))
+        .hasMessageContaining("SCHEMA_REGISTRY_PASSWORD");
+    Map<String, String> withPassword = new java.util.HashMap<>(env);
+    withPassword.put("SCHEMA_REGISTRY_PASSWORD", "s3cret");
+    HttpSchemaRegistry.Settings s = JobConfig.fromEnv(withPassword).schemaRegistry();
+    assertThat(s)
+        .isEqualTo(
+            new HttpSchemaRegistry.Settings(
+                "https://schema-registry:8081", "flink", "/etc/kafka/ca/ca.crt"));
+    // The password stays out of the job graph.
+    assertThat(s.toString()).doesNotContain("s3cret");
+  }
 }

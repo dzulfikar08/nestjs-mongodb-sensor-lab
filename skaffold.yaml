@@ -63,12 +63,10 @@ profiles:
               dockerfile:
                 path: Dockerfile
         - image: sensorgrid-flink
-          context: flink
           custom:
-            buildCommand: ../scripts/k8s-dev-image.sh
+            buildCommand: ./scripts/k8s-dev-image.sh flink/Dockerfile
             dependencies:
-              dockerfile:
-                path: Dockerfile
+              paths: [flink/pom.xml, flink/src/**, flink/Dockerfile, schemas/**]
     manifests:
       kustomize:
         paths: [k8s/overlays/kafka]

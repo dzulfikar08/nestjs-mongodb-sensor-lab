@@ -31,9 +31,11 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
 // Null for anything that isn't a well-formed result: a bad message is skipped, not
-// retried forever (it would block its partition).
-export function parseRoomStats(raw: Buffer | string): RoomStatsEvent | null {
-  const e = parse(raw);
+// retried forever (it would block its partition). They check the value the topic's
+// codec decoded (src/common/schema-registry.ts): JSON has no schema, and Avro's doesn't
+// know an ObjectId.
+export function parseRoomStats(value: unknown): RoomStatsEvent | null {
+  const e = isObj(value) ? value : null;
   if (
     !e ||
     typeof e.id !== 'string' ||
@@ -50,8 +52,8 @@ export function parseRoomStats(raw: Buffer | string): RoomStatsEvent | null {
   return e as unknown as RoomStatsEvent;
 }
 
-export function parseAlert(raw: Buffer | string): AlertEvent | null {
-  const e = parse(raw);
+export function parseAlert(value: unknown): AlertEvent | null {
+  const e = isObj(value) ? value : null;
   if (
     !e ||
     typeof e.id !== 'string' ||
@@ -64,13 +66,4 @@ export function parseAlert(raw: Buffer | string): AlertEvent | null {
   )
     return null;
   return e as unknown as AlertEvent;
-}
-
-function parse(raw: Buffer | string): Record<string, unknown> | null {
-  try {
-    const v: unknown = JSON.parse(raw.toString());
-    return isObj(v) ? v : null;
-  } catch {
-    return null;
-  }
 }

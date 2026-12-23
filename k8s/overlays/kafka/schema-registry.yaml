@@ -1,0 +1,125 @@
+# The schema registry (README "Schema registry"): Karapace, which speaks the Confluent
+# Schema Registry API. The readings, room stats and alerts are Avro (schemas/), each
+# registered under <topic>-value; a schema that breaks BACKWARD compatibility with the
+# versions before is refused, so the producer fails instead of writing it.
+#
+# Its state is the compacted Kafka topic _schemas (replicated like the others), so the
+# pod keeps nothing: a new one reads the topic back. HTTPS with the lab CA's certificate,
+# basic auth: ingest and flink each register their own subjects and read the other's
+# (schema-registry-permissions.json; the users' hashes come sealed, from
+# scripts/k8s-kafka-secrets.sh, and an init container puts the two together).
+apiVersion: v1
+kind: Service
+metadata:
+  name: schema-registry
+spec:
+  selector: { app: schema-registry }
+  ports:
+    - { name: https, port: 8081 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: schema-registry
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: schema-registry }
+  template:
+    metadata:
+      labels: { app: schema-registry }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999 # the image's karapace user
+        runAsGroup: 999
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        - name: authfile
+          image: &image ghcr.io/aiven-open/karapace:6.2.4@sha256:005eda40272a09f34e60605ae40b1c205c0a5119164b8a090a51ad7f939f79f3
+          command:
+            - python3
+            - -c
+            - |
+              import json
+              users = json.load(open("/users/users.json"))
+              permissions = json.load(open("/config/schema-registry-permissions.json"))
+              json.dump({**users, **permissions}, open("/auth/authfile.json", "w"))
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          securityContext: &security
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: users, mountPath: /users, readOnly: true }
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: auth, mountPath: /auth }
+      containers:
+        - name: karapace
+          image: *image
+          command: [python3, -m, karapace]
+          env:
+            - { name: KARAPACE_KARAPACE_REGISTRY, value: 'true' }
+            - { name: KARAPACE_KARAPACE_REST, value: 'false' }
+            - { name: KARAPACE_HOST, value: 0.0.0.0 }
+            - { name: KARAPACE_PORT, value: '8081' }
+            - { name: KARAPACE_ADVERTISED_HOSTNAME, value: schema-registry }
+            - { name: KARAPACE_ADVERTISED_PROTOCOL, value: https }
+            - {
+                name: KARAPACE_SERVER_TLS_CERTFILE,
+                value: /etc/schema-registry/tls/tls.crt,
+              }
+            - {
+                name: KARAPACE_SERVER_TLS_KEYFILE,
+                value: /etc/schema-registry/tls/tls.key,
+              }
+            - {
+                name: KARAPACE_REGISTRY_AUTHFILE,
+                value: /etc/schema-registry/auth/authfile.json,
+              }
+            - { name: KARAPACE_COMPATIBILITY, value: BACKWARD }
+            - { name: KARAPACE_BOOTSTRAP_URI, value: 'kafka:9092' }
+            - { name: KARAPACE_SECURITY_PROTOCOL, value: SASL_SSL }
+            - { name: KARAPACE_SASL_MECHANISM, value: SCRAM-SHA-512 }
+            - { name: KARAPACE_SASL_PLAIN_USERNAME, value: registry }
+            - name: KARAPACE_SASL_PLAIN_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-users, key: registry } }
+            - { name: KARAPACE_SSL_CAFILE, value: /etc/kafka/ca/ca.crt }
+            - { name: KARAPACE_TOPIC_NAME, value: _schemas }
+            - { name: KARAPACE_REPLICATION_FACTOR, value: '3' }
+            - { name: KARAPACE_GROUP_ID, value: schema-registry }
+            - { name: KARAPACE_CLIENT_ID, value: schema-registry }
+            - { name: KARAPACE_MASTER_ELIGIBILITY, value: 'true' }
+            - { name: KARAPACE_LOG_LEVEL, value: INFO }
+          ports:
+            - { name: https, containerPort: 8081 }
+          readinessProbe:
+            httpGet: { path: /_health, port: https, scheme: HTTPS }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /_health, port: https, scheme: HTTPS }
+            initialDelaySeconds: 60
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 20m, memory: 192Mi }
+            limits: { memory: 384Mi }
+          securityContext: *security
+          volumeMounts:
+            - { name: tls, mountPath: /etc/schema-registry/tls, readOnly: true }
+            - {
+                name: auth,
+                mountPath: /etc/schema-registry/auth,
+                readOnly: true,
+              }
+            - { name: kafka-ca, mountPath: /etc/kafka/ca, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: users, secret: { secretName: schema-registry-auth } }
+        - { name: config, configMap: { name: schema-registry-config } }
+        - { name: tls, secret: { secretName: schema-registry-tls } }
+        - { name: auth, emptyDir: { medium: Memory, sizeLimit: 1Mi } }
+        - { name: kafka-ca, configMap: { name: kafka-ca } }
+        - { name: tmp, emptyDir: { sizeLimit: 64Mi } }

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- The Flink job of the Kafka path (README "Kafka and Flink"). `mvn verify` runs the
-     tests and builds target/sensorgrid-flink.jar (the job plus the Kafka connector and
-     Jackson; Flink itself is provided by the image). flink/Dockerfile builds it too. -->
+     tests and builds target/sensorgrid-flink.jar (the job plus the Kafka connector, Jackson
+     and Avro; Flink itself is provided by the image). flink/Dockerfile builds it too. -->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
@@ -18,6 +18,7 @@
     <flink.version>2.3.1</flink.version>
     <flink.kafka.version>5.1.0-2.3</flink.kafka.version>
     <jackson.version>2.23.1</jackson.version>
+    <avro.version>1.12.2</avro.version>
     <!-- What flink-test-utils brings (vintage engine): the JUnit jars must match. -->
     <junit.version>5.11.4</junit.version>
     <assertj.version>3.27.7</assertj.version>
@@ -54,6 +55,12 @@
       <groupId>com.fasterxml.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
       <version>${jackson.version}</version>
+    </dependency>
+    <!-- Avro for the topics with a schema registry (schemas/, README "Schema registry"). -->
+    <dependency>
+      <groupId>org.apache.avro</groupId>
+      <artifactId>avro</artifactId>
+      <version>${avro.version}</version>
     </dependency>
 
     <dependency>
@@ -92,6 +99,13 @@
 
   <build>
     <finalName>sensorgrid-flink</finalName>
+    <!-- The Avro schemas live at the repository root, shared with the NestJS app. -->
+    <resources>
+      <resource>
+        <directory>${project.basedir}/../schemas</directory>
+        <targetPath>schemas</targetPath>
+      </resource>
+    </resources>
     <plugins>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
@@ -121,11 +135,16 @@
                   <exclude>org.apache.logging.log4j:*</exclude>
                 </excludes>
               </artifactSet>
-              <!-- Our Jackson, renamed, so it can't clash with a copy on Flink's classpath. -->
+              <!-- Our Jackson and Avro, renamed, so they can't clash with copies on Flink's
+                   classpath. -->
               <relocations>
                 <relocation>
                   <pattern>com.fasterxml.jackson</pattern>
                   <shadedPattern>lab.sensorgrid.shaded.jackson</shadedPattern>
+                </relocation>
+                <relocation>
+                  <pattern>org.apache.avro</pattern>
+                  <shadedPattern>lab.sensorgrid.shaded.avro</shadedPattern>
                 </relocation>
               </relocations>
               <filters>

@@ -31,6 +31,7 @@
     "@nestjs/throttler": "6.8.0",
     "@platformatic/kafka": "2.23.0",
     "amqplib": "^2.4.4",
+    "avsc": "^5.7.9",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
     "helmet": "9.0.0",

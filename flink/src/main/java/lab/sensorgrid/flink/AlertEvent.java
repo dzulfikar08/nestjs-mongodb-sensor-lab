@@ -1,6 +1,7 @@
 package lab.sensorgrid.flink;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import org.apache.avro.generic.GenericRecord;
 
 /**
  * A door or window alert, written to sensorgrid.alerts. "door-open": open longer than
@@ -37,5 +38,11 @@ public class AlertEvent implements Keyed {
   @JsonIgnore
   public String kafkaKey() {
     return deviceId;
+  }
+
+  @Override
+  @JsonIgnore
+  public GenericRecord avro() {
+    return Avro.record(this);
   }
 }

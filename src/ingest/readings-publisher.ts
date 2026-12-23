@@ -5,13 +5,14 @@ import {
   OnApplicationShutdown,
 } from '@nestjs/common';
 import { createProducer } from '@/common/kafka.js';
+import { codecFor, schemas, type Codec } from '@/common/schema-registry.js';
 import { ingestConfig, type IngestConfig } from '@/config/ingest.config.js';
 import { kafkaConfig, type KafkaConfig } from '@/config/kafka.config.js';
 import { Reading } from '@/readings/reading.schema.js';
 import { dedupeKey } from '@/readings/readings.writer.js';
 
 // A decoded reading on sensorgrid.readings, keyed by device. What the Flink job reads
-// (flink/src/main/java/.../Reading.java has the same fields).
+// (schemas/reading.avsc; JSON without a schema registry).
 export interface ReadingEvent {
   id: string; // dedupe key: device + time slot + values (readings.writer.ts)
   tenantId: string;
@@ -20,8 +21,8 @@ export interface ReadingEvent {
   room: string | null; // the device's location
   ts: number; // epoch ms, the gateway's receive time: Flink's event time
   values: Record<string, number | boolean>;
-  gatewayId?: string;
-  rssi?: number;
+  gatewayId?: string | null; // null when read back from Avro
+  rssi?: number | null;
 }
 
 export function toEvent(
@@ -76,11 +77,13 @@ export function chunks<T extends { value: Buffer }>(
 export class ReadingsPublisher implements OnApplicationShutdown {
   private readonly log = new Logger(ReadingsPublisher.name);
   private readonly producer?: ReturnType<typeof createProducer>;
+  private readonly codec: Codec<ReadingEvent>;
 
   constructor(
     @Inject(kafkaConfig.KEY) private readonly kafka: KafkaConfig,
     @Inject(ingestConfig.KEY) private readonly ingest: IngestConfig,
   ) {
+    this.codec = codecFor(kafka, kafka.readingsTopic, schemas.reading);
     if (ingest.source === 'kafka' && kafka.readingsTopic) {
       this.producer = createProducer(kafka, `${kafka.clientId}-readings`);
       this.log.log(`publishing stored readings to ${kafka.readingsTopic}`);
@@ -93,12 +96,17 @@ export class ReadingsPublisher implements OnApplicationShutdown {
 
   async publish(batch: Reading[], rooms: (string | undefined)[]) {
     if (!this.producer || batch.length === 0) return;
+    // A refused schema or a registry that is down throws here: the batch isn't done,
+    // and its telegrams come again.
+    const values = await Promise.all(
+      batch.map((r, i) =>
+        this.codec.encode(toEvent(r, rooms[i], this.ingest.dedupeMs)),
+      ),
+    );
     const messages = batch.map((r, i) => ({
       topic: this.kafka.readingsTopic,
       key: r.meta.deviceId,
-      value: Buffer.from(
-        JSON.stringify(toEvent(r, rooms[i], this.ingest.dedupeMs)),
-      ),
+      value: values[i],
     }));
     // In chunks, one after another (so each device's readings stay in order). A batch
     // can come almost entirely from one telegrams partition, a few hundred devices; keyed
