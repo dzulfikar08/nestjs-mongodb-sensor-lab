@@ -5,6 +5,7 @@ import {
   OnApplicationBootstrap,
   OnApplicationShutdown,
 } from '@nestjs/common';
+import { readFileSync } from 'node:fs';
 import { connect, type MqttClient } from 'mqtt';
 import { createProducer } from '@/common/kafka.js';
 import { errorDetail } from '@/common/errors.js';
@@ -47,9 +48,13 @@ export class MqttKafkaBridge
 
   onApplicationBootstrap() {
     const { mqttUrl, mqttClientId, mqttShareGroup } = this.config;
+    const { mqttUsername, mqttPassword, mqttCaFile } = this.config;
     const topic = `$share/${mqttShareGroup}/${TELEGRAM_TOPIC}`;
     const client = connect(mqttUrl, {
       clientId: mqttClientId,
+      username: mqttUsername,
+      password: mqttPassword,
+      ...(mqttCaFile && { ca: readFileSync(mqttCaFile) }),
       clean: false,
       reconnectPeriod: 2000,
     });

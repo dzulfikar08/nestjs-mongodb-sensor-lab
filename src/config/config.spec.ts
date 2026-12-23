@@ -130,6 +130,34 @@ describe('kafka config', () => {
     ).toEqual(['a:9092', 'b:9092']);
   });
 
+  it('uses no TLS or SASL unless asked, as compose and the benchmarks run', () => {
+    const c = load({ INGEST_SOURCE: 'kafka', KAFKA_BROKERS: 'a:9092' });
+    expect(c.sasl).toBeUndefined();
+    expect(c.tls).toBe(false);
+  });
+
+  it('turns on SCRAM with a username, and TLS with a CA file', () => {
+    const on = {
+      INGEST_SOURCE: 'kafka',
+      KAFKA_BROKERS: 'a:9092',
+      KAFKA_SASL_USERNAME: 'ingest',
+    };
+    expect(() => load(on)).toThrow('KAFKA_SASL_PASSWORD must be set');
+    const c = load({
+      ...on,
+      KAFKA_SASL_PASSWORD: 'pw',
+      KAFKA_TLS_CA_FILE: '/etc/kafka-ca/ca.crt',
+    });
+    expect(c.sasl).toEqual({
+      mechanism: 'SCRAM-SHA-512',
+      username: 'ingest',
+      password: 'pw',
+    });
+    expect(c.tls).toBe(true);
+    expect(c.tlsCaFile).toBe('/etc/kafka-ca/ca.crt');
+    expect(() => load({ ...on, KAFKA_SASL_MECHANISM: 'scram' })).toThrow();
+  });
+
   it('publishes readings unless the topic is set empty', () => {
     const on = { INGEST_SOURCE: 'kafka', KAFKA_BROKERS: 'a:9092' };
     expect(load(on).readingsTopic).toBe('sensorgrid.readings');

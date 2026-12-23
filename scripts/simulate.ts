@@ -83,7 +83,10 @@ function encode(eep: string, eurid: string): { rorg: string; data: string } {
 }
 
 const url = process.env.SIM_MQTT_URL || env.MQTT_URL;
-const client = connect(url);
+// SIM_MQTT_CA: a PEM CA file to trust, for an mqtts:// broker with the lab's own CA
+// (the k3s Kafka path; README "Kafka and Flink" says where to get it).
+const ca = process.env.SIM_MQTT_CA;
+const client = connect(url, ca ? { ca: readFileSync(ca) } : {});
 client.on('error', (err) => console.error(err.message));
 client.on('connect', () => {
   console.log(

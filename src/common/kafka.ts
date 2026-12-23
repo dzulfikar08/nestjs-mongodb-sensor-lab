@@ -12,6 +12,7 @@ import {
   type MessagesStream,
   type Serializer,
 } from '@platformatic/kafka';
+import { readFileSync } from 'node:fs';
 import type { KafkaConfig } from '@/config/kafka.config.js';
 import { errorDetail } from './errors.js';
 
@@ -29,6 +30,17 @@ export function javaPartitioner(key: Buffer | undefined): number {
     : unkeyed++ & 0x7fffffff;
 }
 
+// TLS and SASL for every client, from KAFKA_TLS, KAFKA_TLS_CA_FILE and KAFKA_SASL_*
+// (kafka.config.ts). Nothing when they're unset: plaintext, as in docker compose.
+export function connectionOptions(config: KafkaConfig) {
+  return {
+    ...(config.tls && {
+      tls: config.tlsCaFile ? { ca: readFileSync(config.tlsCaFile) } : {},
+    }),
+    ...(config.sasl && { sasl: config.sasl }),
+  };
+}
+
 // String keys and headers, Buffer values (sent as they are).
 // Idempotent with acks from every in-sync replica: a retried send can't write a
 // message twice, and an acknowledged one survives a broker loss (with replicas). The
@@ -37,6 +49,7 @@ export function createProducer(config: KafkaConfig, clientId: string) {
   return new Producer<string, Buffer, string, string>({
     clientId,
     bootstrapBrokers: config.brokers,
+    ...connectionOptions(config),
     idempotent: true,
     acks: ProduceAcks.ALL,
     linger: 5,
@@ -64,6 +77,7 @@ export function createConsumer(
     clientId,
     groupId,
     bootstrapBrokers: config.brokers,
+    ...connectionOptions(config),
     // How long a crashed member keeps its partitions before the others take them over
     // (the client's default is a minute; measured here: 1 min of no ingest after a
     // kill -9). A clean shutdown leaves the group at once and doesn't wait for this.

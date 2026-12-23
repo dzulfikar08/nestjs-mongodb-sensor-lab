@@ -4,7 +4,9 @@
 # losing an acknowledged write or stopping writes. All three run on Kiri's one node: this
 # covers a broker crashing or its volume failing, not the machine. Production would also
 # spread them over nodes or zones and might run the controllers separately.
-# Clients bootstrap from kafka:9092 (any node answers).
+# Clients bootstrap from kafka:9092 (any node answers) over TLS with a SCRAM user each;
+# brokers, controllers and the admin client use client certificates on 9094 and 9093
+# (kafka-server.properties; certificates and passwords: scripts/k8s-kafka-secrets.sh).
 apiVersion: v1
 kind: Service
 metadata:
@@ -14,8 +16,9 @@ spec:
   publishNotReadyAddresses: true # the controller must resolve itself before it is ready
   selector: { app: kafka }
   ports:
-    - { name: broker, port: 9092 }
+    - { name: client, port: 9092 }
     - { name: controller, port: 9093 }
+    - { name: internal, port: 9094 }
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -42,52 +45,34 @@ spec:
       containers:
         - name: kafka
           image: apache/kafka:4.2.2@sha256:1213eb3943d551e5ed1fca7a4e109001cee35770b66a02a0c37a8964efe09b69
-          # Node id and advertised address come from the pod's ordinal (kafka-0 is node 1).
+          # Node id and advertised addresses come from the pod's ordinal (kafka-0 is node
+          # 1); everything else is kafka-server.properties.
           command:
             - /bin/sh
             - -c
             - >-
               export KAFKA_NODE_ID=$((${HOSTNAME##*-} + 1))
-              KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://$HOSTNAME.kafka:9092 &&
+              KAFKA_ADVERTISED_LISTENERS=CLIENT://$HOSTNAME.kafka:9092,INTERNAL://$HOSTNAME.kafka:9094 &&
               exec /__cacert_entrypoint.sh /etc/kafka/docker/run
           ports:
-            - { name: broker, containerPort: 9092 }
+            - { name: client, containerPort: 9092 }
             - { name: controller, containerPort: 9093 }
+            - { name: internal, containerPort: 9094 }
           env:
-            # Fixed, so the volumes' metadata matches after a restart. A new id from the
-            # one-node cluster's: these volumes were formatted fresh (README "Kafka").
+            # Fixed, so the volumes' metadata matches after a restart.
             - { name: CLUSTER_ID, value: c2Vuc29yZ3JpZC1rYWZrYTM }
-            - { name: KAFKA_PROCESS_ROLES, value: 'broker,controller' }
-            - {
-                name: KAFKA_CONTROLLER_QUORUM_VOTERS,
-                value: '1@kafka-0.kafka:9093,2@kafka-1.kafka:9093,3@kafka-2.kafka:9093',
-              }
-            - { name: KAFKA_CONTROLLER_LISTENER_NAMES, value: CONTROLLER }
+            # Set here, not only in the file: without it, the image derives the listeners
+            # from the advertised ones and leaves out the controller's.
             - {
                 name: KAFKA_LISTENERS,
-                value: 'PLAINTEXT://:9092,CONTROLLER://:9093',
+                value: 'CLIENT://:9092,CONTROLLER://:9093,INTERNAL://:9094',
               }
-            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
-              value: 'PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT'
-            - { name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: 'false' }
-            - { name: KAFKA_DEFAULT_REPLICATION_FACTOR, value: '3' }
-            - { name: KAFKA_MIN_INSYNC_REPLICAS, value: '2' }
-            - { name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: '3' }
-            - {
-                name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR,
-                value: '3',
-              }
-            - { name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: '2' }
-            # An out-of-sync replica never becomes leader: that would drop acked writes.
-            - { name: KAFKA_UNCLEAN_LEADER_ELECTION_ENABLE, value: 'false' }
-            - { name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS, value: '0' }
-            - { name: KAFKA_LOG_DIRS, value: /var/lib/kafka/data }
             - { name: KAFKA_HEAP_OPTS, value: '-Xms384m -Xmx384m' }
           resources:
             requests: { cpu: 100m, memory: 640Mi }
             limits: { memory: 896Mi }
           readinessProbe:
-            tcpSocket: { port: broker }
+            tcpSocket: { port: client }
             periodSeconds: 5
           livenessProbe:
             tcpSocket: { port: controller }
@@ -98,6 +83,17 @@ spec:
             capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: log, mountPath: /var/lib/kafka/data }
+            # The image's setup copies this server.properties and applies the env on top.
+            - { name: config, mountPath: /mnt/shared/config }
+            - { name: ca, mountPath: /etc/kafka/ca }
+            - { name: tls, mountPath: /etc/kafka/tls }
+      volumes:
+        - name: config
+          configMap:
+            name: kafka-config
+            items: [{ key: kafka-server.properties, path: server.properties }]
+        - { name: ca, configMap: { name: kafka-ca } }
+        - { name: tls, secret: { secretName: kafka-tls } }
   volumeClaimTemplates:
     - metadata: { name: log }
       spec:
@@ -116,7 +112,9 @@ spec:
     matchLabels: { app: kafka }
 ---
 # Creates the topics (infra/kafka/create-topics.sh, the same script docker compose
-# runs). Idempotent; a Job's spec can't change, so delete it to run a changed one.
+# runs), then the users and their ACLs (kafka-users.sh), as the admin client over the
+# INTERNAL listener. Idempotent; a Job's spec can't change, so delete it to run a
+# changed one.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -134,21 +132,43 @@ spec:
         runAsUser: 1000
         runAsGroup: 1000
         seccompProfile: { type: RuntimeDefault }
-      containers:
+      initContainers:
         - name: topics
           image: apache/kafka:4.2.2@sha256:1213eb3943d551e5ed1fca7a4e109001cee35770b66a02a0c37a8964efe09b69
           command: [/bin/sh, /scripts/create-topics.sh]
-          env:
-            - { name: KAFKA_BOOTSTRAP, value: 'kafka:9092' }
+          env: &admin-env
+            - { name: KAFKA_BOOTSTRAP, value: 'kafka:9094' }
+            - {
+                name: KAFKA_CLIENT_CONFIG,
+                value: /etc/kafka/admin-config/kafka-admin.properties,
+              }
             - { name: KAFKA_REPLICATION, value: '3' }
             - { name: KAFKA_HEAP_OPTS, value: '-Xmx128m' }
-          resources:
+          resources: &admin-resources
             requests: { cpu: 50m, memory: 192Mi }
             limits: { memory: 384Mi }
-          securityContext:
+          securityContext: &admin-security
             allowPrivilegeEscalation: false
             capabilities: { drop: [ALL] }
-          volumeMounts:
+          volumeMounts: &admin-mounts
             - { name: scripts, mountPath: /scripts }
+            - { name: users-script, mountPath: /users-script }
+            - { name: admin-config, mountPath: /etc/kafka/admin-config }
+            - { name: admin-tls, mountPath: /etc/kafka/admin }
+            - { name: ca, mountPath: /etc/kafka/ca }
+            - { name: users, mountPath: /etc/kafka/users }
+      containers:
+        - name: users
+          image: apache/kafka:4.2.2@sha256:1213eb3943d551e5ed1fca7a4e109001cee35770b66a02a0c37a8964efe09b69
+          command: [/bin/sh, /users-script/kafka-users.sh]
+          env: *admin-env
+          resources: *admin-resources
+          securityContext: *admin-security
+          volumeMounts: *admin-mounts
       volumes:
         - { name: scripts, configMap: { name: kafka-topics } }
+        - { name: users-script, configMap: { name: kafka-config } }
+        - { name: admin-config, configMap: { name: kafka-config } }
+        - { name: admin-tls, secret: { secretName: kafka-admin-tls } }
+        - { name: ca, configMap: { name: kafka-ca } }
+        - { name: users, secret: { secretName: kafka-users } }

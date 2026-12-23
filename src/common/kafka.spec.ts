@@ -1,5 +1,31 @@
 import { describe, expect, it } from 'bun:test';
-import { javaPartitioner } from './kafka.js';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { connectionOptions, javaPartitioner } from './kafka.js';
+
+describe('connectionOptions', () => {
+  const base = { tls: false, tlsCaFile: undefined, sasl: undefined } as const;
+  it('adds nothing for plaintext', () => {
+    expect(connectionOptions(base as never)).toEqual({});
+  });
+  it('passes SASL through and reads the CA file for TLS', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kafka-ca-'));
+    const ca = join(dir, 'ca.crt');
+    writeFileSync(ca, 'PEM');
+    const sasl = {
+      mechanism: 'SCRAM-SHA-512' as const,
+      username: 'u',
+      password: 'p',
+    };
+    const o = connectionOptions({ tls: true, tlsCaFile: ca, sasl } as never);
+    expect(o.sasl).toEqual(sasl);
+    expect(o.tls?.ca?.toString()).toBe('PEM');
+    expect(connectionOptions({ ...base, tls: true } as never)).toEqual({
+      tls: {},
+    });
+  });
+});
 
 describe('javaPartitioner', () => {
   it("hashes a key as Kafka's Java client does", () => {

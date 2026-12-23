@@ -62,7 +62,18 @@ spec:
       containers:
         - name: kafka-exporter
           image: danielqsj/kafka-exporter:v1.12.0@sha256:c3e9a1ee6bdaea3f912e59d6faf2acde71264fa6182823bdd4626dd67fbc3451
-          args: [--kafka.server=kafka:9092]
+          # Its own read-only SCRAM user over TLS ($(…) is the env var below).
+          args:
+            - --kafka.server=kafka:9092
+            - --sasl.enabled
+            - --sasl.mechanism=scram-sha512
+            - --sasl.username=exporter
+            - --sasl.password=$(KAFKA_SASL_PASSWORD)
+            - --tls.enabled
+            - --tls.ca-file=/etc/kafka/ca/ca.crt
+          env:
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-users, key: exporter } }
           ports:
             - { name: metrics, containerPort: 9308 }
           readinessProbe:
@@ -74,6 +85,10 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: kafka-ca, mountPath: /etc/kafka/ca }
+      volumes:
+        - { name: kafka-ca, configMap: { name: kafka-ca } }
 ---
 apiVersion: v1
 kind: Service

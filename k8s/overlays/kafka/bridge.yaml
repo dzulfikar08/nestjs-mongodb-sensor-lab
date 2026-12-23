@@ -38,10 +38,20 @@ spec:
           ports:
             - { name: http, containerPort: 3000 }
           env:
-            - { name: MQTT_URL, value: 'mqtt://mosquitto:1883' }
+            - { name: MQTT_URL, value: 'mqtts://mosquitto:8883' }
             - name: MQTT_CLIENT_ID
               valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - { name: MQTT_USERNAME, value: bridge }
+            - name: MQTT_PASSWORD
+              valueFrom:
+                { secretKeyRef: { name: mosquitto-users, key: bridge } }
+            # One lab CA signs Mosquitto's and Kafka's certificates.
+            - { name: MQTT_CA_FILE, value: /etc/kafka/ca/ca.crt }
             - { name: KAFKA_BROKERS, value: 'kafka:9092' }
+            - { name: KAFKA_TLS_CA_FILE, value: /etc/kafka/ca/ca.crt }
+            - { name: KAFKA_SASL_USERNAME, value: bridge }
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-users, key: bridge } }
             - { name: LOG_FORMAT, value: json }
           resources:
             requests: { cpu: 50m, memory: 96Mi }
@@ -62,5 +72,7 @@ spec:
             capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
+            - { name: kafka-ca, mountPath: /etc/kafka/ca }
       volumes:
         - { name: tmp, emptyDir: {} }
+        - { name: kafka-ca, configMap: { name: kafka-ca } }

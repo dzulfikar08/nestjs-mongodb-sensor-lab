@@ -13,17 +13,19 @@ spec:
         - podSelector: { matchLabels: { app: sensorgrid-ingest } }
         - podSelector: { matchLabels: { app: mqtt-kafka-bridge } }
         - podSelector: { matchLabels: { app: flink } }
-        - podSelector: { matchLabels: { app: kafka-topics } }
         - podSelector: { matchLabels: { app: kafka-exporter } }
+      ports: [{ port: 9092 }] # clients: TLS and SCRAM
+    - from:
         - podSelector: { matchLabels: { app: kafka } }
-      ports: [{ port: 9092 }]
+        - podSelector: { matchLabels: { app: kafka-topics } }
+      ports: [{ port: 9094 }] # brokers and the admin client: client certificates
     - from: [{ podSelector: { matchLabels: { app: kafka } } }]
-      ports: [{ port: 9093 }] # the controller, to itself
+      ports: [{ port: 9093 }] # the controllers, to each other
   egress:
     - to: [{ podSelector: { matchLabels: { app: kafka } } }]
-      ports: [{ port: 9092 }, { port: 9093 }]
+      ports: [{ port: 9093 }, { port: 9094 }]
 ---
-# Gateways reach the broker; it reaches nothing.
+# Gateways reach the broker (MQTT over TLS); it reaches nothing.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -33,7 +35,7 @@ spec:
     matchLabels: { app: mosquitto }
   policyTypes: [Ingress, Egress]
   ingress:
-    - ports: [{ port: 1883 }]
+    - ports: [{ port: 8883 }]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -45,7 +47,7 @@ spec:
   policyTypes: [Ingress, Egress]
   egress:
     - to: [{ podSelector: { matchLabels: { app: mosquitto } } }]
-      ports: [{ port: 1883 }]
+      ports: [{ port: 8883 }]
     - to: [{ podSelector: { matchLabels: { app: kafka } } }]
       ports: [{ port: 9092 }]
 ---
@@ -59,7 +61,7 @@ spec:
   policyTypes: [Ingress, Egress]
   egress:
     - to: [{ podSelector: { matchLabels: { app: kafka } } }]
-      ports: [{ port: 9092 }]
+      ports: [{ port: 9094 }] # the admin listener
 ---
 # JobManager and TaskManagers talk to each other and to Kafka. Kubernetes HA needs the
 # API server: k3s serves it on the node, port 6443, which no pod selector can name, so

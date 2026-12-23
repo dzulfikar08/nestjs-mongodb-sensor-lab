@@ -16,6 +16,8 @@ export const kafkaConfig = registerAs('kafka', () => {
     ) === 'kafka';
   const consumeResults = flag(process.env, 'KAFKA_RESULTS', false);
   const brokers = optional(process.env, 'KAFKA_BROKERS');
+  const saslUsername = optional(process.env, 'KAFKA_SASL_USERNAME');
+  const tlsCaFile = optional(process.env, 'KAFKA_TLS_CA_FILE');
   return {
     // Required when something here uses Kafka, so a missing value stops the app
     // instead of ingesting nothing.
@@ -27,6 +29,25 @@ export const kafkaConfig = registerAs('kafka', () => {
       .map((b) => b.trim())
       .filter(Boolean),
     clientId: optional(process.env, 'KAFKA_CLIENT_ID') ?? 'sensorgrid',
+    // Authentication and encryption, as on k3s (k8s/overlays/kafka); docker compose and
+    // the benchmarks use neither. A username turns on SASL (SCRAM-SHA-512 unless
+    // KAFKA_SASL_MECHANISM says otherwise) and needs KAFKA_SASL_PASSWORD. TLS is on when
+    // KAFKA_TLS=1 or a CA file is given: KAFKA_TLS_CA_FILE is the PEM CA to trust
+    // instead of the system's (the brokers' certificates are from the lab's own CA).
+    sasl: saslUsername
+      ? {
+          mechanism: oneOf(
+            process.env,
+            'KAFKA_SASL_MECHANISM',
+            ['SCRAM-SHA-512', 'SCRAM-SHA-256', 'PLAIN'] as const,
+            'SCRAM-SHA-512',
+          ),
+          username: saslUsername,
+          password: required(process.env, 'KAFKA_SASL_PASSWORD'),
+        }
+      : undefined,
+    tls: flag(process.env, 'KAFKA_TLS', tlsCaFile !== undefined),
+    tlsCaFile,
     telegramsTopic:
       optional(process.env, 'KAFKA_TELEGRAMS_TOPIC') ?? 'sensorgrid.telegrams',
     // Readings the ingest decoded, for stream processing. Empty: not published.

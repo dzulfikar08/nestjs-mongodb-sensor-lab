@@ -1,5 +1,6 @@
 # The MQTT broker gateways publish to (port-forward 1889 in skaffold's kafka profile).
-# The bridge reads it into Kafka. Anonymous, like docker-compose's: a dev lab.
+# The bridge reads it into Kafka. TLS on 8883 and a password per user (mosquitto.conf,
+# mosquitto.acl); docker compose's broker stays anonymous and plain for the benchmarks.
 apiVersion: v1
 kind: Service
 metadata:
@@ -7,7 +8,7 @@ metadata:
 spec:
   selector: { app: mosquitto }
   ports:
-    - { name: mqtt, port: 1883 }
+    - { name: mqtts, port: 8883 }
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -28,16 +29,43 @@ spec:
         runAsUser: 1883 # the image's mosquitto user
         runAsGroup: 1883
         seccompProfile: { type: RuntimeDefault }
+      # Mosquitto wants its password file hashed, and its password, ACL and key files
+      # private (2.1 refuses a world-readable ACL file): copy them out of the Secrets and
+      # ConfigMap and hash the passwords.
+      initContainers:
+        - name: secrets
+          image: eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
+          command:
+            - /bin/sh
+            - -c
+            - >-
+              cp /users/passwd /tls/tls.crt /tls/tls.key /config/acl /secrets/ &&
+              chmod 600 /secrets/passwd /secrets/tls.key /secrets/acl &&
+              mosquitto_passwd -U /secrets/passwd
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: users, mountPath: /users }
+            - { name: tls, mountPath: /tls }
+            - { name: config, mountPath: /config }
+            - { name: secrets, mountPath: /secrets }
+            # mosquitto_passwd -U writes its temporary file here.
+            - { name: tmp, mountPath: /tmp }
       containers:
         - name: mosquitto
           image: eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
           ports:
-            - { name: mqtt, containerPort: 1883 }
+            - { name: mqtts, containerPort: 8883 }
           resources:
             requests: { cpu: 20m, memory: 32Mi }
             limits: { memory: 256Mi }
           readinessProbe:
-            tcpSocket: { port: mqtt }
+            tcpSocket: { port: mqtts }
             periodSeconds: 5
           securityContext:
             allowPrivilegeEscalation: false
@@ -45,5 +73,10 @@ spec:
             capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: config, mountPath: /mosquitto/config }
+            - { name: secrets, mountPath: /mosquitto/secrets }
       volumes:
         - { name: config, configMap: { name: mosquitto-config } }
+        - { name: users, secret: { secretName: mosquitto-users } }
+        - { name: tls, secret: { secretName: mosquitto-tls } }
+        - { name: secrets, emptyDir: { medium: Memory, sizeLimit: 1Mi } }
+        - { name: tmp, emptyDir: { medium: Memory, sizeLimit: 1Mi } }
