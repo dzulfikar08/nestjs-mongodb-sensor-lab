@@ -49,7 +49,7 @@ src/
   config/      typed, validated settings (app.config.ts, ingest.config.ts)
   common/      guards: API key → tenant, admin token
   tenants/     tenants and their API keys (stored hashed)
-  devices/     commissioning, device list, "last seen" state, discovered radios
+  devices/     commissioning, device list, "last seen" state, discovered radios, change events to every pod
   readings/    time-series schema, ReadingsService (API reads), ReadingsWriter (ingest writes), hourly rollup
   ingest/      MQTT listener, AMQP and Kafka consumers, telegram parser, batching processor, readings publisher, ingest stats
   analytics/   the Flink job's results: room stats and alerts, their consumer and API
@@ -91,7 +91,7 @@ curl -H "x-admin-token: change-me" localhost:3000/ingest/discovered   # radios n
 
 Or open http://localhost:3000/docs, click Authorize and paste the key.
 
-Deleting a device is a soft delete. It disappears from the API, its readings stay until their 30-day TTL, and the radio ID can be commissioned again by any tenant. Ingest keeps accepting it for up to 30 s (the device cache):
+Deleting a device is a soft delete. It disappears from the API, its readings stay until their 30-day TTL, and the radio ID can be commissioned again by any tenant. Ingest stops accepting it as soon as the delete returns ("Device changes reach every pod"):
 
 ```bash
 curl -X DELETE -H "x-api-key: $KEY" localhost:3000/devices/$DEV
@@ -162,7 +162,17 @@ Telegrams from a radio no tenant has commissioned used to be counted and dropped
 
 - **The operator's list, not a tenant's.** The exercise asked for `GET /devices/discovered`, but a radio has no tenant until it's commissioned, and gateways don't belong to tenants here. A tenant's list would show every radio near anyone's gateway, the neighbours' included. So it sits behind the admin token. With gateways registered per tenant, it could become a tenant's list of what their own gateways hear.
 - **One upsert per radio a second, not one per telegram.** The ingest counts sightings in memory and writes them every `INGEST_FLUSH_MS` with one `bulkWrite`: `$inc` the count, `$min` the first sighting, `$max` the last. `$min` rather than `$setOnInsert`, because several ingest pods write their counts in no particular order. The write isn't tied to the telegram's ack, since these are hints: a crash loses a second of counts.
-- **Commissioned radios drop out when read.** The list joins `devices` (`$lookup` on the live-device index) and leaves out any EURID that is live. The ingest caches each device lookup for 30 s, so a radio keeps being recorded for that long after it is commissioned. A device that's deleted and then heard again shows up again. Radios not heard for 7 days expire (TTL index). Sender ids that aren't 8 hex digits are not recorded.
+- **Commissioned radios drop out when read.** The list joins `devices` (`$lookup` on the live-device index) and leaves out any EURID that is live. Commissioning evicts the radio from every ingest pod's device cache, so it stops being recorded at once. A device that's deleted and then heard again shows up again. Radios not heard for 7 days expire (TTL index). Sender ids that aren't 8 hex digits are not recorded.
+
+## Device changes reach every pod
+
+The ingest caches each device lookup for 30 s, so it doesn't query MongoDB per telegram. Before this, a deleted device kept being stored for up to 30 s, and a newly commissioned one kept being dropped as unknown for as long.
+
+- **In the process: `@nestjs/event-emitter`.** Commissioning, deleting or restoring a device emits `device.changed` with its EURID, and `TelegramProcessor` drops that cache entry. A lookup that was in flight is dropped too, since it may have read the old state. That is all a single process (`bun run dev`, docker compose) needs.
+- **Between pods: a capped collection.** On k8s the API pods change devices and the ingest pods hold the cache, and an in-process event never leaves its process. MongoDB runs standalone here, so there are no change streams, which need a replica set. Instead each change is also written to `device_changes`, a 1 MB capped collection, and every pod follows it with a tailable cursor (`awaitData`) and emits other pods' changes locally (`src/devices/device-events.ts`). Tailable cursors work on a standalone server. The service awaits the write, so by the time `DELETE` returns, the change is in the collection.
+- **Measured:** two app instances on one database (the e2e test does the same). The ingest side evicted the device a median 0.3 ms after the `DELETE` returned, 1.7 ms at worst over 30 deletes, on one machine. On k3s, with the simulator sending a device's telegrams through Mosquitto, the bridge and Kafka, the last reading the ingest pod stored had a timestamp 1.1 s before the API pod recorded the delete. After the restore, the first one came 36 ms before the restore was recorded: it was still on its way through the bridge and Kafka.
+- **When a change is missed.** If the write fails, other pods fall back to the 30 s expiry, which stays as the backstop. If a pod's cursor dies (MongoDB restarted, or the collection wrapped past it), the pod empties its whole device cache when it reconnects, because it can't know what it missed.
+- **Why not Redis pub/sub or Kafka.** MongoDB is the one store every pod already talks to, and the network policies already allow it. A tenth of a millisecond doesn't need a broker.
 
 ## Hourly rollups
 
@@ -700,6 +710,7 @@ Still a single-node lab, on purpose:
 | Guards and a custom parameter decorator                                                                         | `src/common/api-key.guard.ts`, `src/common/admin.guard.ts`                                                                          |
 | Lifecycle hooks: connect on start, flush on shutdown, `enableShutdownHooks()`                                   | `src/ingest/mqtt-listener.ts`, `src/ingest/telegram-processor.ts`, `src/main.ts`                                                    |
 | A scheduled job whose interval comes from config: `SchedulerRegistry.addInterval`                               | `src/readings/readings-rollup.ts`                                                                                                   |
+| Events inside the app: `EventEmitter2.emitAsync` and `@OnEvent`, relayed to other pods                          | `DevicesService`, `TelegramProcessor.evict`, `src/devices/device-events.ts`                                                         |
 | OpenAPI from decorators, typed responses, every error documented with one shared schema                         | `@ApiProperty`, `@ApiOkResponse`, `@ApiNotFoundResponse` etc., `src/common/error-response.dto.ts`, `SwaggerModule` in `src/main.ts` |
 | Liveness and readiness                                                                                          | `src/health/health.controller.ts`                                                                                                   |
 | A second entry point with its own small module (no database), from the same code and image                      | `src/bridge.ts`, `src/bridge/bridge.module.ts`                                                                                      |
@@ -722,6 +733,7 @@ Still a single-node lab, on purpose:
 | Counting upserts from several writers: `$inc`, `$min`, `$max` with `upsert`                  | `DiscoveredDevicesService.record`                             |
 | An anti-join: `$lookup` with a pipeline, then `$match` on an empty array                     | `DiscoveredDevicesService.list`                               |
 | A rollup with `$merge` (`on` a unique index, `whenMatched: 'replace'`), and a lease          | `ReadingsRollup`, used by `ReadingsService.series`            |
+| A capped collection and a tailable cursor as a message bus between pods (no replica set)     | `DeviceEventsRelay` in `src/devices/device-events.ts`         |
 | A unique key beside a time series, which can't have one                                      | `ReadingsWriter.claimKeys`                                    |
 | Idempotent writes of at-least-once input: upsert by the producer's id                        | `AnalyticsService.saveRoomStats`/`saveAlert`                  |
 | `.lean()` and projections on read paths                                                      | `devices.service.ts`, `readings.service.ts`                   |
@@ -733,7 +745,7 @@ Look inside with `docker compose exec mongo mongosh sensorgrid`, then for exampl
 1. **Read the flow.** Follow one telegram from `scripts/simulate.ts` to a row in `readings`. Why does `meta` hold the tenant and device but not the values?
 2. **Add a profile.** Add `F6-02-01` (rocker switch, RORG `F6`): it has no LRN bit and its status byte matters. Write the decoder test first.
 3. **Discovered devices.** Instead of dropping unknown radios, keep a `discoveredDevices` collection (EURID, first and last seen, gateway, count) and add `GET /devices/discovered`. Use an upsert with `$setOnInsert` and `$inc`. _Done, with changes: "Discovered radios"._
-4. **Cache invalidation.** Deleting a device leaves it in the ingest cache for 30 s. Fix that with `@nestjs/event-emitter` (`device.deleted` → evict).
+4. **Cache invalidation.** Deleting a device leaves it in the ingest cache for 30 s. Fix that with `@nestjs/event-emitter` (`device.deleted` → evict). _Done: "Device changes reach every pod"._
 5. **Rollups.** Fill a `readings_hourly` collection with `$merge` from a scheduled job (`@nestjs/schedule`) and use it in `series` for ranges over 2 days. Compare `explain()` before and after. _Done: "Hourly rollups"._
 6. **Webhooks.** Let a tenant register a URL and a threshold (for example `co2Ppm > 1000`) and POST when it's crossed. Sign the body with HMAC and retry with backoff.
 7. **Dedupe in memory on Kafka.** The Kafka path keys telegrams by EURID, so all copies of one device's telegrams reach the same instance, and `INGEST_DEDUPE=memory` could replace the MongoDB key (bench section 6 shows why it can't with an MQTT shared subscription). Try it with three ingest pods. What happens to the window during a rebalance? _Answered under "Checked" in "Kafka and Flink"._

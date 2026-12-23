@@ -385,6 +385,51 @@ describe('tenant isolation (e2e)', () => {
     ).toEqual([]);
   });
 
+  it('another process stops accepting a deleted device at once, and takes a new one', async () => {
+    // A second app on the same database stands in for an ingest pod: the delete
+    // reaches its cache only through the device_changes collection.
+    const other = (
+      await Test.createTestingModule({ imports: [AppModule] }).compile()
+    ).createNestApplication<NestExpressApplication>({ bodyParser: false });
+    await other.init();
+    try {
+      const http = request(server());
+      const tenant = (
+        await http.post('/tenants').set(admin).send({ name: 'C' }).expect(201)
+      ).body as Tenant;
+      const key = { 'x-api-key': tenant.apiKey };
+      const ingest = other.get(TelegramProcessor);
+      const unknownAfter = async (eurid: string) => {
+        const before = ingest.stats.unknownDevice;
+        await ingest.handle(
+          'gw-1',
+          JSON.stringify({ senderId: eurid, rorg: 'A5', data: '00000008' }),
+        );
+        return ingest.stats.unknownDevice > before;
+      };
+      // Each change reaches the other process within a tail round trip.
+      const eventually = async (check: () => Promise<boolean>) => {
+        for (let i = 0; i < 40 && !(await check()); i++)
+          await new Promise((r) => setTimeout(r, 50));
+        expect(await check()).toBe(true);
+      };
+
+      expect(await unknownAfter('05CAC4E0')).toBe(true); // cached as unknown
+      await http
+        .post('/devices')
+        .set(key)
+        .send({ eurid: '05CAC4E0', eep: 'A5-02-05', name: 'New' })
+        .expect(201);
+      await eventually(async () => !(await unknownAfter('05CAC4E0')));
+      await http.delete('/devices/05CAC4E0').set(key).expect(204);
+      await eventually(() => unknownAfter('05CAC4E0'));
+      await http.post('/devices/05CAC4E0/restore').set(key).expect(200);
+      await eventually(async () => !(await unknownAfter('05CAC4E0')));
+    } finally {
+      await other.close();
+    }
+  });
+
   it('serves long series from the hourly rollup, with the same numbers', async () => {
     const http = request(server());
     const tenant = (

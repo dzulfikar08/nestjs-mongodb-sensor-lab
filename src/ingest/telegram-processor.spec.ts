@@ -18,9 +18,13 @@ function setup(config: Partial<IngestConfig> = {}) {
   const stored: Reading[] = [];
   const sightings: Sighting[][] = [];
   let failNext = false;
+  const known = new Set([KNOWN]);
+  let lookups = 0;
   const devices = {
-    findForIngest: (eurid: string) =>
-      Promise.resolve(eurid === KNOWN ? { tenantId, eep: 'A5-02-05' } : null),
+    findForIngest: (eurid: string) => (
+      lookups++,
+      Promise.resolve(known.has(eurid) ? { tenantId, eep: 'A5-02-05' } : null)
+    ),
     recordLastSeen: () => Promise.resolve(),
   } as unknown as DevicesService;
   const writer = {
@@ -58,6 +62,8 @@ function setup(config: Partial<IngestConfig> = {}) {
     processor,
     stored,
     sightings,
+    known,
+    lookups: () => lookups,
     failNextBatch: () => (failNext = true),
   };
 }
@@ -118,5 +124,24 @@ describe('TelegramProcessor', () => {
     await processor.handle('gw-1', telegram('DEADBEEF', '00000008', at));
     await processor.onModuleDestroy();
     expect(sightings.flat()).toEqual([]);
+  });
+
+  it('asks MongoDB again after a device changes, not before', async () => {
+    const { processor, stored, known, lookups } = setup({});
+    await processor.handle('gw-1', telegram('0501FFFF', '00000008', at));
+    await processor.handle('gw-1', telegram('0501FFFF', '00000009', at));
+    expect(lookups()).toBe(1); // cached, as unknown
+    known.add('0501FFFF'); // commissioned
+    processor.evict({ eurid: '0501FFFF', change: 'commissioned' });
+    await processor.handle('gw-1', telegram('0501FFFF', '0000000A', at));
+    await processor.flush();
+    expect(lookups()).toBe(2);
+    expect(stored).toHaveLength(1);
+    known.delete('0501FFFF');
+    processor.evictAll(); // a missed change: everything is looked up again
+    await processor.handle('gw-1', telegram('0501FFFF', '0000000B', at));
+    await processor.flush();
+    expect(lookups()).toBe(3);
+    expect(stored).toHaveLength(1);
   });
 });
