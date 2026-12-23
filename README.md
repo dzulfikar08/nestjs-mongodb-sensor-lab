@@ -16,6 +16,7 @@ The lab is written up on my blog as the [Sensor lab series](https://dzulfikar.co
 2. [Every reading, 1.8 times](https://dzulfikar.com/articles/sensor-lab-duplicates/): crashes with MQTT acknowledged on receipt or after the write, the broker's in-flight window, and deduplicating copies from overlapping gateways.
 3. [Three front doors: MQTT, RabbitMQ and Kafka](https://dzulfikar.com/articles/sensor-lab-three-front-doors/): the same NestJS ingest fed from each broker, and the one setting that decided most of the results.
 4. [Kafka into Flink, without losing a reading](https://dzulfikar.com/articles/sensor-lab-kafka-flink/): the acknowledgement chain, the Flink job on event time, and a crash test that checks Flink's counts against MongoDB's.
+5. [The checkpoint that wasn't there](https://dzulfikar.com/articles/sensor-lab-checkpoint-that-wasnt-there/): a node restart mid-checkpoint left Flink's HA pointer empty; moving checkpoints and HA to S3 (Garage), alerts, and a kill test.
 
 The Kafka and Flink path also has a longer technical write-up in the repository: [docs/kafka-flink-writeup.md](docs/kafka-flink-writeup.md) (the design, the acknowledgement chain, the Flink job, correctness under failure, benchmarks, and the mistakes made along the way).
 
