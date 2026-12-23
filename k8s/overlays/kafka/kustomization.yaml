@@ -19,10 +19,21 @@ resources:
   - garage.yaml
   - monitoring.yaml
   - alertmanager-telegram.sealed.yaml # bot token and chat id, sealed for this cluster
+  # Kafka's and Mosquitto's certificates and passwords (scripts/k8s-kafka-secrets.sh).
+  - kafka-tls.sealed.yaml
+  - kafka-admin-tls.sealed.yaml
+  - kafka-users.sealed.yaml
+  - mosquitto-tls.sealed.yaml
+  - mosquitto-users.sealed.yaml
   - network-policy.yaml
 configMapGenerator:
   - name: mosquitto-config
-    files: [mosquitto.conf]
+    files: [mosquitto.conf, acl=mosquitto.acl]
+  - name: kafka-config
+    files: [kafka-server.properties, kafka-admin.properties, kafka-users.sh]
+  # The lab CA's certificate (public), which every client trusts.
+  - name: kafka-ca
+    files: [ca.crt]
   - name: garage-config
     files: [garage.toml]
   - name: garage-setup
@@ -80,12 +91,22 @@ patches:
           - { name: INGEST_SOURCE, value: kafka }
           - { name: INGEST_DEDUPE, value: key }
           - { name: KAFKA_BROKERS, value: 'kafka:9092' }
+          - { name: KAFKA_TLS_CA_FILE, value: /etc/kafka/ca/ca.crt }
+          - { name: KAFKA_SASL_USERNAME, value: ingest }
+          - name: KAFKA_SASL_PASSWORD
+            valueFrom: { secretKeyRef: { name: kafka-users, key: ingest } }
           - { name: KAFKA_RESULTS, value: '1' }
           - name: ADMIN_TOKEN
             valueFrom: { secretKeyRef: { name: sensorgrid-env, key: ADMIN_TOKEN } }
           - name: MONGODB_URI
             valueFrom: { secretKeyRef: { name: sensorgrid-env, key: MONGODB_URI } }
           - { name: LOG_FORMAT, value: json }
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: { name: kafka-ca, mountPath: /etc/kafka/ca }
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: { name: kafka-ca, configMap: { name: kafka-ca } }
   - target: { kind: NetworkPolicy, name: sensorgrid-ingest }
     patch: |-
       - op: replace

@@ -10,8 +10,9 @@
 // until one is back, and still nothing acknowledged may go missing).
 //
 // The producer runs in a throwaway pod labelled app=kafka-topics, which the network
-// policy already lets reach the brokers. Results: one JSON line per round on stdout and
-// in docs/results/kafka-chaos.jsonl.
+// policy already lets reach the brokers, as the admin client (the INTERNAL listener with
+// the kafka-admin certificate): this tests replication, not the client listener.
+// Results: one JSON line per round on stdout and in docs/results/kafka-chaos.jsonl.
 //
 //   bun scripts/kafka-chaos.ts [--rounds 6] [--rate 500] [--seconds 40] [--context kiri]
 import { execFileSync, spawn } from 'node:child_process';
@@ -28,7 +29,9 @@ const RATE = Number(arg('rate', '500'));
 const SECONDS = Number(arg('seconds', '40'));
 const POD = 'kafka-chaos';
 const BIN = '/opt/kafka/bin';
-const BOOTSTRAP = 'kafka:9092';
+// The admin listener, with the kafka-admin client certificate (kafka-admin.properties).
+const BOOTSTRAP = 'kafka:9094';
+const AUTH = '--command-config /etc/kafka/admin-config/kafka-admin.properties';
 const IMAGE =
   'apache/kafka:4.2.2@sha256:1213eb3943d551e5ed1fca7a4e109001cee35770b66a02a0c37a8964efe09b69';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -57,6 +60,27 @@ function record(line: Record<string, unknown>) {
   appendFileSync('docs/results/kafka-chaos.jsonl', `${json}\n`);
 }
 
+// Kustomize adds a content hash to ConfigMap names: take the ones the brokers mount.
+function configMapName(base: string): string {
+  const volumes = JSON.parse(
+    kubectl([
+      'get',
+      'sts',
+      'kafka',
+      '-o',
+      'jsonpath={.spec.template.spec.volumes}',
+    ]),
+  ) as { configMap?: { name: string } }[];
+  const name = volumes
+    .map((v) => v.configMap?.name)
+    .find(
+      (n) => n !== undefined && new RegExp(`^${base}-[a-z0-9]{10}$`).test(n),
+    );
+  if (!name)
+    throw new Error(`the kafka StatefulSet mounts no ${base} ConfigMap`);
+  return name;
+}
+
 function startPod() {
   const overrides = {
     apiVersion: 'v1',
@@ -69,6 +93,14 @@ function startPod() {
         runAsGroup: 1000,
         seccompProfile: { type: 'RuntimeDefault' },
       },
+      volumes: [
+        {
+          name: 'admin-config',
+          configMap: { name: configMapName('kafka-config') },
+        },
+        { name: 'admin-tls', secret: { secretName: 'kafka-admin-tls' } },
+        { name: 'ca', configMap: { name: configMapName('kafka-ca') } },
+      ],
       containers: [
         {
           name: POD,
@@ -82,6 +114,11 @@ function startPod() {
             allowPrivilegeEscalation: false,
             capabilities: { drop: ['ALL'] },
           },
+          volumeMounts: [
+            { name: 'admin-config', mountPath: '/etc/kafka/admin-config' },
+            { name: 'admin-tls', mountPath: '/etc/kafka/admin' },
+            { name: 'ca', mountPath: '/etc/kafka/ca' },
+          ],
         },
       ],
     },
@@ -112,7 +149,7 @@ async function healthy(timeoutMs = 180_000) {
       ]);
       if (ready.split(' ').filter((r) => r === 'true').length === 3) {
         const under = inPod(
-          `${BIN}/kafka-topics.sh --bootstrap-server ${BOOTSTRAP} --describe --under-replicated-partitions`,
+          `${BIN}/kafka-topics.sh --bootstrap-server ${BOOTSTRAP} ${AUTH} --describe --under-replicated-partitions`,
         );
         if (under.trim() === '') return Date.now();
       }
@@ -151,7 +188,7 @@ async function round(n: number) {
     : [`kafka-${first}`];
   const topic = `sensorgrid.chaos-${Date.now()}`;
   inPod(
-    `${BIN}/kafka-topics.sh --bootstrap-server ${BOOTSTRAP} --create --topic ${topic} --partitions 6 --replication-factor 3`,
+    `${BIN}/kafka-topics.sh --bootstrap-server ${BOOTSTRAP} ${AUTH} --create --topic ${topic} --partitions 6 --replication-factor 3`,
   );
   const total = RATE * SECONDS;
   const producer = spawn(
@@ -166,7 +203,8 @@ async function round(n: number) {
       '--',
       '/bin/sh',
       '-c',
-      `KAFKA_HEAP_OPTS=-Xmx256m ${BIN}/kafka-verifiable-producer.sh --bootstrap-server ${BOOTSTRAP} --topic ${topic} --max-messages ${total} --throughput ${RATE} --acks -1 --command-config /dev/stdin <<'EOF'
+      `KAFKA_HEAP_OPTS=-Xmx256m ${BIN}/kafka-verifiable-producer.sh --bootstrap-server ${BOOTSTRAP} --topic ${topic} --max-messages ${total} --throughput ${RATE} --acks -1 --command-config /dev/stdin <<EOF
+$(cat /etc/kafka/admin-config/kafka-admin.properties)
 enable.idempotence=true
 retries=2147483647
 delivery.timeout.ms=180000
@@ -209,16 +247,17 @@ EOF`,
   const code = await exited;
   const back = await healthy();
   const consumed = inPod(
-    `${BIN}/kafka-console-consumer.sh --bootstrap-server ${BOOTSTRAP} --topic ${topic} --from-beginning --timeout-ms 20000 2>/dev/null`,
+    `${BIN}/kafka-console-consumer.sh --bootstrap-server ${BOOTSTRAP} ${AUTH} --topic ${topic} --from-beginning --timeout-ms 20000 2>/dev/null`,
   )
     .split('\n')
-    .filter((v) => v !== '');
+    // The values are the producer's numbers; anything else is a tool's notice.
+    .filter((v) => /^\d+$/.test(v));
   const seen = new Map<string, number>();
   for (const v of consumed) seen.set(v, (seen.get(v) ?? 0) + 1);
   const lost = acked.filter((v) => !seen.has(v));
   const duplicates = [...seen.values()].filter((c) => c > 1).length;
   inPod(
-    `${BIN}/kafka-topics.sh --bootstrap-server ${BOOTSTRAP} --delete --topic ${topic}`,
+    `${BIN}/kafka-topics.sh --bootstrap-server ${BOOTSTRAP} ${AUTH} --delete --topic ${topic}`,
   );
   const ok =
     code === 0 &&

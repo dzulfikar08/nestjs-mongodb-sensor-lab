@@ -1,0 +1,8 @@
+# Who may publish and subscribe to what (mosquitto.conf). Gateways only publish telegrams;
+# the bridges only read them (through the shared subscription $share/kafka-bridge/...).
+# Anything not listed is denied.
+user gateway
+topic write gateways/+/telegrams
+
+user bridge
+topic read gateways/+/telegrams

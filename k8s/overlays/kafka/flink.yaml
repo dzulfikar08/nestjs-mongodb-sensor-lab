@@ -70,6 +70,10 @@ data:
   ROOM_STATS_WINDOW_SECONDS: '60'
   DOOR_OPEN_ALERT_SECONDS: '120'
   KAFKA_BROKERS: kafka:9092
+  # TLS and SCRAM (the password: KAFKA_SASL_PASSWORD from the kafka-users Secret, read by
+  # the Kafka clients themselves, so it isn't in the job graph; JobConfig.java).
+  KAFKA_TLS_CA_FILE: /etc/kafka/ca/ca.crt
+  KAFKA_SASL_USERNAME: flink
 ---
 apiVersion: v1
 kind: Service
@@ -135,6 +139,8 @@ spec:
                   secretKeyRef:
                     { name: garage-credentials, key: FLINK_SECRET_ACCESS_KEY },
                 }
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-users, key: flink } }
           envFrom:
             - configMapRef: { name: flink-config }
           ports:
@@ -154,8 +160,10 @@ spec:
             capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
+            - { name: kafka-ca, mountPath: /etc/kafka/ca }
       volumes:
         - { name: tmp, emptyDir: {} }
+        - { name: kafka-ca, configMap: { name: kafka-ca } }
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -201,6 +209,8 @@ spec:
                   secretKeyRef:
                     { name: garage-credentials, key: FLINK_SECRET_ACCESS_KEY },
                 }
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom: { secretKeyRef: { name: kafka-users, key: flink } }
           envFrom:
             - configMapRef: { name: flink-config }
           ports:
@@ -219,5 +229,7 @@ spec:
             capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
+            - { name: kafka-ca, mountPath: /etc/kafka/ca }
       volumes:
         - { name: tmp, emptyDir: {} }
+        - { name: kafka-ca, configMap: { name: kafka-ca } }

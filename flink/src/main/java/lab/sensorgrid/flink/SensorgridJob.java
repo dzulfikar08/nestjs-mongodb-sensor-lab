@@ -43,6 +43,7 @@ public final class SensorgridJob {
             .setBootstrapServers(cfg.brokers())
             .setTopics(cfg.readingsTopic())
             .setGroupId(cfg.groupId())
+            .setProperties(cfg.kafkaProperties())
             // After a restart without a checkpoint: where the group got to, else the oldest.
             // (With a checkpoint, its offsets win.)
             .setStartingOffsets(OffsetsInitializer.committedOffsets(OffsetResetStrategy.EARLIEST))
@@ -96,6 +97,7 @@ public final class SensorgridJob {
   static <T extends Keyed> KafkaSink<T> sink(JobConfig cfg, String topic) {
     return KafkaSink.<T>builder()
         .setBootstrapServers(cfg.brokers())
+        .setKafkaProducerConfig(cfg.kafkaProperties())
         .setRecordSerializer(new JsonRecords<T>(topic))
         .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE)
         .build();
