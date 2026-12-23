@@ -29,5 +29,5 @@ images:
   # file>` shows what runs.
   - name: sensorgrid
     newName: ghcr.io/dzulfikar08/nestjs-mongodb-sensor-lab
-    newTag: 7bd0e972a3008762a63f7ea8310e3681be9be7b0
-    digest: sha256:df22e0c4eb9bb1b812b376991d5a5d11d09331065de8c692f1208d97f3e544c2
+    newTag: adfa0d1b6c65db6177807f6f7b2a7bf5a4b3bea1
+    digest: sha256:04f8673bcfbf0c897d1b80bfc74e6a0b349f74a4833524f166f9544d8a57882d

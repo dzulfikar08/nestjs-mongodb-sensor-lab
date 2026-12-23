@@ -66,6 +66,27 @@ services:
       KAFKA_LOG_DIRS: /var/lib/kafka/data
       KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
     volumes: [kafka-data:/var/lib/kafka/data]
+  # Optional, for the Kafka path's e2e test in Avro (README "Schema registry"): Karapace at
+  # http://127.0.0.1:8086, no auth, schemas in the topic _schemas. Nothing here uses it
+  # unless SCHEMA_REGISTRY_URL is set; compose and the benchmarks stay on JSON.
+  #   docker compose --profile kafka --profile registry up -d kafka schema-registry
+  schema-registry:
+    image: ghcr.io/aiven-open/karapace:6.2.4@sha256:005eda40272a09f34e60605ae40b1c205c0a5119164b8a090a51ad7f939f79f3
+    restart: unless-stopped
+    profiles: [registry]
+    depends_on: [kafka]
+    command: [python3, -m, karapace]
+    ports: ['127.0.0.1:8086:8081']
+    environment:
+      KARAPACE_KARAPACE_REGISTRY: 'true'
+      KARAPACE_KARAPACE_REST: 'false'
+      KARAPACE_HOST: 0.0.0.0
+      KARAPACE_PORT: 8081
+      KARAPACE_ADVERTISED_HOSTNAME: schema-registry
+      KARAPACE_BOOTSTRAP_URI: kafka:9092
+      KARAPACE_TOPIC_NAME: _schemas
+      KARAPACE_REPLICATION_FACTOR: 1
+      KARAPACE_COMPATIBILITY: BACKWARD
   kafka-topics:
     image: apache/kafka:4.2.2@sha256:1213eb3943d551e5ed1fca7a4e109001cee35770b66a02a0c37a8964efe09b69
     profiles: [kafka]
@@ -88,7 +109,7 @@ services:
   # Short windows and alert threshold so a demo shows results within minutes
   # (the defaults are 300 s and 600 s).
   flink-jobmanager:
-    build: ./flink
+    build: { context: ., dockerfile: flink/Dockerfile }
     image: sensorgrid-flink:dev
     restart: unless-stopped
     profiles: [kafka]

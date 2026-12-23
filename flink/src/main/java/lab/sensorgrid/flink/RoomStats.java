@@ -1,6 +1,7 @@
 package lab.sensorgrid.flink;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import org.apache.avro.generic.GenericRecord;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -38,5 +39,11 @@ public class RoomStats implements Keyed {
   @JsonIgnore
   public String kafkaKey() {
     return tenantId + "|" + room;
+  }
+
+  @Override
+  @JsonIgnore
+  public GenericRecord avro() {
+    return Avro.record(this);
   }
 }

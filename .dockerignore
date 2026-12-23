@@ -1,4 +1,5 @@
-# Only package.json, bun.lock, bunfig.toml, tsconfig*.json and src/ are needed.
+# The app needs package.json, bun.lock, bunfig.toml, tsconfig*.json, schemas/ and src/;
+# flink/Dockerfile needs flink/ and schemas/.
 node_modules
 dist
 coverage
@@ -17,3 +18,4 @@ scripts
 test
 *.md
 skaffold.yaml
+flink/target

@@ -18,7 +18,8 @@ public record JobConfig(
     Duration outOfOrderness,
     Duration idleness,
     Duration dedupeTtl,
-    Map<String, String> kafkaSecurity)
+    Map<String, String> kafkaSecurity,
+    HttpSchemaRegistry.Settings schemaRegistry)
     implements Serializable {
 
   public static JobConfig fromEnv(Map<String, String> env) {
@@ -36,7 +37,24 @@ public record JobConfig(
         seconds(env, "OUT_OF_ORDERNESS_SECONDS", 30),
         seconds(env, "IDLENESS_SECONDS", 60),
         seconds(env, "DEDUPE_TTL_SECONDS", 3600),
-        kafkaSecurity(env));
+        kafkaSecurity(env),
+        schemaRegistry(env));
+  }
+
+  /**
+   * SCHEMA_REGISTRY_URL turns on Avro for the readings, room stats and alerts (null: JSON,
+   * as in docker compose), with SCHEMA_REGISTRY_USERNAME and SCHEMA_REGISTRY_CA_FILE as on
+   * the NestJS side. SCHEMA_REGISTRY_PASSWORD is checked here but read where the client
+   * runs, so it isn't in the job graph either.
+   */
+  static HttpSchemaRegistry.Settings schemaRegistry(Map<String, String> env) {
+    String url = blankToNull(env.get("SCHEMA_REGISTRY_URL"));
+    if (url == null) return null;
+    String user = blankToNull(env.get("SCHEMA_REGISTRY_USERNAME"));
+    if (user != null && blankToNull(env.get("SCHEMA_REGISTRY_PASSWORD")) == null)
+      throw new IllegalArgumentException("SCHEMA_REGISTRY_USERNAME needs SCHEMA_REGISTRY_PASSWORD");
+    return new HttpSchemaRegistry.Settings(
+        url, user, blankToNull(env.get("SCHEMA_REGISTRY_CA_FILE")));
   }
 
   /** Kafka client properties for TLS and SASL (empty: plaintext, as in docker compose). */

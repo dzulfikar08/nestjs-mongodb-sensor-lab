@@ -10,6 +10,7 @@ import {
   createConsumer,
   type KafkaMessage,
 } from '@/common/kafka.js';
+import { codecFor, schemas, type Codec } from '@/common/schema-registry.js';
 import { kafkaConfig, type KafkaConfig } from '@/config/kafka.config.js';
 import { AnalyticsService } from './analytics.service.js';
 import { parseAlert, parseRoomStats } from './events.js';
@@ -23,11 +24,20 @@ export class StreamResultsConsumer
   private readonly log = new Logger(StreamResultsConsumer.name);
   private loop?: ConsumeLoop;
   readonly stats = { roomStats: 0, alerts: 0, invalid: 0 };
+  private readonly roomStatsCodec: Codec<unknown>;
+  private readonly alertsCodec: Codec<unknown>;
 
   constructor(
     private readonly analytics: AnalyticsService,
     @Inject(kafkaConfig.KEY) private readonly kafka: KafkaConfig,
-  ) {}
+  ) {
+    this.roomStatsCodec = codecFor(
+      kafka,
+      kafka.roomStatsTopic,
+      schemas.roomStats,
+    );
+    this.alertsCodec = codecFor(kafka, kafka.alertsTopic, schemas.alert);
+  }
 
   onApplicationBootstrap() {
     if (!this.kafka.consumeResults) return;
@@ -43,15 +53,17 @@ export class StreamResultsConsumer
     this.loop.start();
   }
 
+  // A registry that can't be asked throws in decode(): the loop pauses and the message
+  // comes again, rather than being skipped.
   async handle(msg: KafkaMessage) {
-    const value = msg.value ?? '';
+    const value = msg.value ?? Buffer.alloc(0);
     if (msg.topic === this.kafka.roomStatsTopic) {
-      const e = parseRoomStats(value);
+      const e = parseRoomStats(await this.roomStatsCodec.decode(value));
       if (!e) return this.skip(msg);
       await this.analytics.saveRoomStats(e);
       this.stats.roomStats++;
     } else {
-      const e = parseAlert(value);
+      const e = parseAlert(await this.alertsCodec.decode(value));
       if (!e) return this.skip(msg);
       await this.analytics.saveAlert(e);
       this.stats.alerts++;

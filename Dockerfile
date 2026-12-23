@@ -14,6 +14,8 @@ WORKDIR /app
 COPY package.json bun.lock bunfig.toml ./
 RUN bun install --frozen-lockfile
 COPY tsconfig.json tsconfig.build.json ./
+# The Avro schemas (src/common/schema-registry.ts imports them; the bundle inlines them).
+COPY schemas ./schemas
 COPY src ./src
 RUN bun run build
 

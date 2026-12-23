@@ -1,0 +1,38 @@
+{
+  "type": "record",
+  "name": "Reading",
+  "namespace": "lab.sensorgrid",
+  "doc": "A decoded reading on sensorgrid.readings, keyed by device. Written by the ingest (src/ingest/readings-publisher.ts), read by the Flink job.",
+  "fields": [
+    {
+      "name": "id",
+      "type": "string",
+      "doc": "Dedupe key: device + time slot + values. Copies of one telegram share it."
+    },
+    { "name": "tenantId", "type": "string" },
+    { "name": "deviceId", "type": "string" },
+    { "name": "eep", "type": "string" },
+    {
+      "name": "room",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "The device's location; null when it has none."
+    },
+    {
+      "name": "ts",
+      "type": "long",
+      "doc": "Epoch ms at the gateway: the event time."
+    },
+    {
+      "name": "values",
+      "type": { "type": "map", "values": ["double", "boolean"] }
+    },
+    { "name": "gatewayId", "type": ["null", "string"], "default": null },
+    {
+      "name": "rssi",
+      "type": ["null", "double"],
+      "default": null,
+      "doc": "dBm at this gateway."
+    }
+  ]
+}

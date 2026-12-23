@@ -25,15 +25,25 @@ resources:
   - kafka-users.sealed.yaml
   - mosquitto-tls.sealed.yaml
   - mosquitto-users.sealed.yaml
+  - schema-registry.yaml
+  - schema-registry-tls.sealed.yaml
+  - schema-registry-users.sealed.yaml
+  - schema-registry-auth.sealed.yaml
   - network-policy.yaml
 configMapGenerator:
   - name: mosquitto-config
     files: [mosquitto.conf, acl=mosquitto.acl]
   - name: kafka-config
-    files: [kafka-server.properties, kafka-admin.properties, kafka-users.sh]
+    files:
+      - kafka-server.properties
+      - kafka-admin.properties
+      - kafka-broker-client.properties
+      - kafka-users.sh
   # The lab CA's certificate (public), which every client trusts.
   - name: kafka-ca
     files: [ca.crt]
+  - name: schema-registry-config
+    files: [schema-registry-permissions.json]
   - name: garage-config
     files: [garage.toml]
   - name: garage-setup
@@ -95,6 +105,11 @@ patches:
           - { name: KAFKA_SASL_USERNAME, value: ingest }
           - name: KAFKA_SASL_PASSWORD
             valueFrom: { secretKeyRef: { name: kafka-users, key: ingest } }
+          - { name: SCHEMA_REGISTRY_URL, value: 'https://schema-registry:8081' }
+          - { name: SCHEMA_REGISTRY_USERNAME, value: ingest }
+          - name: SCHEMA_REGISTRY_PASSWORD
+            valueFrom: { secretKeyRef: { name: schema-registry-users, key: ingest } }
+          - { name: SCHEMA_REGISTRY_CA_FILE, value: /etc/kafka/ca/ca.crt }
           - { name: KAFKA_RESULTS, value: '1' }
           - name: ADMIN_TOKEN
             valueFrom: { secretKeyRef: { name: sensorgrid-env, key: ADMIN_TOKEN } }
@@ -116,6 +131,8 @@ patches:
             ports: [{ port: 27017 }]
           - to: [{ podSelector: { matchLabels: { app: kafka } } }]
             ports: [{ port: 9092 }]
+          - to: [{ podSelector: { matchLabels: { app: schema-registry } } }]
+            ports: [{ port: 8081 }]
   # One of each, like overlays/dev.
   - target: { kind: Deployment, name: sensorgrid-api }
     patch: |-

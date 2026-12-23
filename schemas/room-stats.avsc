@@ -1,0 +1,49 @@
+{
+  "type": "record",
+  "name": "RoomStats",
+  "namespace": "lab.sensorgrid",
+  "doc": "One room's readings over one window, on sensorgrid.room-stats. Written by the Flink job, stored by the NestJS app under id.",
+  "fields": [
+    { "name": "id", "type": "string", "doc": "tenant|room|windowStart" },
+    { "name": "tenantId", "type": "string" },
+    { "name": "room", "type": "string" },
+    { "name": "windowStart", "type": "long", "doc": "Epoch ms." },
+    { "name": "windowEnd", "type": "long" },
+    { "name": "readings", "type": "long" },
+    { "name": "devices", "type": "int" },
+    {
+      "name": "fields",
+      "type": {
+        "type": "map",
+        "values": {
+          "type": "record",
+          "name": "FieldStats",
+          "fields": [
+            { "name": "avg", "type": "double" },
+            { "name": "min", "type": "double" },
+            { "name": "max", "type": "double" },
+            { "name": "count", "type": "long" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "flags",
+      "type": {
+        "type": "map",
+        "values": {
+          "type": "record",
+          "name": "FlagStats",
+          "fields": [
+            {
+              "name": "share",
+              "type": "double",
+              "doc": "Share of readings where it was true, 0..1."
+            },
+            { "name": "count", "type": "long" }
+          ]
+        }
+      }
+    }
+  ]
+}

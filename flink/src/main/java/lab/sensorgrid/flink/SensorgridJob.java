@@ -47,7 +47,7 @@ public final class SensorgridJob {
             // After a restart without a checkpoint: where the group got to, else the oldest.
             // (With a checkpoint, its offsets win.)
             .setStartingOffsets(OffsetsInitializer.committedOffsets(OffsetResetStrategy.EARLIEST))
-            .setDeserializer(new ReadingRecords())
+            .setDeserializer(new ReadingRecords(cfg.schemaRegistry()))
             .build();
 
     // Watermarks per Kafka partition, inside the source: event time is the gateway's
@@ -98,7 +98,7 @@ public final class SensorgridJob {
     return KafkaSink.<T>builder()
         .setBootstrapServers(cfg.brokers())
         .setKafkaProducerConfig(cfg.kafkaProperties())
-        .setRecordSerializer(new JsonRecords<T>(topic))
+        .setRecordSerializer(new ResultRecords<T>(topic, cfg.schemaRegistry()))
         .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE)
         .build();
   }

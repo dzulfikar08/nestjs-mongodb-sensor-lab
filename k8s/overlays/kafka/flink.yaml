@@ -74,6 +74,11 @@ data:
   # the Kafka clients themselves, so it isn't in the job graph; JobConfig.java).
   KAFKA_TLS_CA_FILE: /etc/kafka/ca/ca.crt
   KAFKA_SASL_USERNAME: flink
+  # Avro through the schema registry (its password: SCHEMA_REGISTRY_PASSWORD, read where
+  # the client runs, like Kafka's).
+  SCHEMA_REGISTRY_URL: https://schema-registry:8081
+  SCHEMA_REGISTRY_USERNAME: flink
+  SCHEMA_REGISTRY_CA_FILE: /etc/kafka/ca/ca.crt
 ---
 apiVersion: v1
 kind: Service
@@ -141,6 +146,9 @@ spec:
                 }
             - name: KAFKA_SASL_PASSWORD
               valueFrom: { secretKeyRef: { name: kafka-users, key: flink } }
+            - name: SCHEMA_REGISTRY_PASSWORD
+              valueFrom:
+                { secretKeyRef: { name: schema-registry-users, key: flink } }
           envFrom:
             - configMapRef: { name: flink-config }
           ports:
@@ -211,6 +219,9 @@ spec:
                 }
             - name: KAFKA_SASL_PASSWORD
               valueFrom: { secretKeyRef: { name: kafka-users, key: flink } }
+            - name: SCHEMA_REGISTRY_PASSWORD
+              valueFrom:
+                { secretKeyRef: { name: schema-registry-users, key: flink } }
           envFrom:
             - configMapRef: { name: flink-config }
           ports:

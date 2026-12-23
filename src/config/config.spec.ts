@@ -158,6 +158,38 @@ describe('kafka config', () => {
     expect(() => load({ ...on, KAFKA_SASL_MECHANISM: 'scram' })).toThrow();
   });
 
+  it('uses JSON unless a schema registry is set, with its user and CA', () => {
+    const on = { INGEST_SOURCE: 'kafka', KAFKA_BROKERS: 'a:9092' };
+    expect(load(on).schemaRegistry).toBeUndefined();
+    expect(
+      load({ ...on, SCHEMA_REGISTRY_URL: 'http://registry:8081/' })
+        .schemaRegistry,
+    ).toEqual({
+      url: 'http://registry:8081',
+      username: undefined,
+      password: undefined,
+      caFile: undefined,
+    });
+    const secured = {
+      ...on,
+      SCHEMA_REGISTRY_URL: 'https://registry:8081',
+      SCHEMA_REGISTRY_USERNAME: 'ingest',
+    };
+    expect(() => load(secured)).toThrow('SCHEMA_REGISTRY_PASSWORD must be set');
+    expect(
+      load({
+        ...secured,
+        SCHEMA_REGISTRY_PASSWORD: 'pw',
+        SCHEMA_REGISTRY_CA_FILE: '/ca.crt',
+      }).schemaRegistry,
+    ).toEqual({
+      url: 'https://registry:8081',
+      username: 'ingest',
+      password: 'pw',
+      caFile: '/ca.crt',
+    });
+  });
+
   it('publishes readings unless the topic is set empty', () => {
     const on = { INGEST_SOURCE: 'kafka', KAFKA_BROKERS: 'a:9092' };
     expect(load(on).readingsTopic).toBe('sensorgrid.readings');

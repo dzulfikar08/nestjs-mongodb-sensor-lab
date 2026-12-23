@@ -16,7 +16,7 @@ describe('stream result parsing', () => {
       fields: { temperatureC: { avg: 21, min: 20, max: 22, count: 3 } },
       flags: {},
     };
-    expect(parseRoomStats(JSON.stringify(stats))).toEqual(stats);
+    expect(parseRoomStats(stats)).toEqual(stats);
     const alert = {
       id: 'D1|0',
       type: 'door-open' as const,
@@ -26,39 +26,36 @@ describe('stream result parsing', () => {
       openedAt: 0,
       at: 600_000,
     };
-    expect(parseAlert(Buffer.from(JSON.stringify(alert)))).toEqual(alert);
+    expect(parseAlert(alert)).toEqual(alert);
   });
 
   it('skips anything else instead of throwing', () => {
-    expect(parseRoomStats('not json')).toBeNull();
-    expect(parseRoomStats('[]')).toBeNull();
-    expect(parseRoomStats(JSON.stringify({ id: 'x', tenantId }))).toBeNull();
+    expect(parseRoomStats(null)).toBeNull();
+    expect(parseRoomStats('text')).toBeNull();
+    expect(parseRoomStats([])).toBeNull();
+    expect(parseRoomStats({ id: 'x', tenantId })).toBeNull();
     // A tenant id that isn't an ObjectId would throw in the upsert.
     expect(
-      parseAlert(
-        JSON.stringify({
-          id: 'D1|0',
-          type: 'door-open',
-          tenantId: 'nope',
-          deviceId: 'D1',
-          room: null,
-          openedAt: 0,
-          at: 1,
-        }),
-      ),
+      parseAlert({
+        id: 'D1|0',
+        type: 'door-open',
+        tenantId: 'nope',
+        deviceId: 'D1',
+        room: null,
+        openedAt: 0,
+        at: 1,
+      }),
     ).toBeNull();
     expect(
-      parseAlert(
-        JSON.stringify({
-          id: 'D1|0',
-          type: 'something-else',
-          tenantId,
-          deviceId: 'D1',
-          room: null,
-          openedAt: 0,
-          at: 1,
-        }),
-      ),
+      parseAlert({
+        id: 'D1|0',
+        type: 'something-else',
+        tenantId,
+        deviceId: 'D1',
+        room: null,
+        openedAt: 0,
+        at: 1,
+      }),
     ).toBeNull();
   });
 });

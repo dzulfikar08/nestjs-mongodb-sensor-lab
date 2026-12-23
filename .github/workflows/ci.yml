@@ -55,6 +55,35 @@ jobs:
         env:
           E2E_MONGODB_URI: mongodb://localhost:27017/sensorgrid_test
           E2E_KAFKA_BROKERS: localhost:9092
+      # The same with Avro through a schema registry, as on k3s. Karapace needs a command,
+      # which a service container can't take, so it runs here, on the runner's network.
+      - name: Start the schema registry (Karapace)
+        env:
+          IMAGE: ghcr.io/aiven-open/karapace:6.2.4@sha256:005eda40272a09f34e60605ae40b1c205c0a5119164b8a090a51ad7f939f79f3
+        run: |
+          docker run -d --name schema-registry --network host \
+            -e KARAPACE_KARAPACE_REGISTRY=true -e KARAPACE_KARAPACE_REST=false \
+            -e KARAPACE_HOST=127.0.0.1 -e KARAPACE_PORT=8081 \
+            -e KARAPACE_ADVERTISED_HOSTNAME=127.0.0.1 \
+            -e KARAPACE_BOOTSTRAP_URI=localhost:9092 -e KARAPACE_TOPIC_NAME=_schemas \
+            -e KARAPACE_REPLICATION_FACTOR=1 -e KARAPACE_COMPATIBILITY=BACKWARD \
+            "$IMAGE" python3 -m karapace
+          # Healthy isn't ready: a new instance refuses writes ("Error while forwarding the
+          # request to the master") until it has elected itself, so wait for a registration.
+          for i in $(seq 1 60); do
+            curl -sf -X POST -H 'Content-Type: application/vnd.schemaregistry.v1+json' \
+              -d '{"schema": "\"string\""}' \
+              http://127.0.0.1:8081/subjects/ci-ready-value/versions >/dev/null && exit 0
+            sleep 2
+          done
+          docker logs schema-registry
+          exit 1
+      - name: E2E tests, Kafka path in Avro (schema registry)
+        run: bun run test:e2e:kafka
+        env:
+          E2E_MONGODB_URI: mongodb://localhost:27017/sensorgrid_test
+          E2E_KAFKA_BROKERS: localhost:9092
+          E2E_SCHEMA_REGISTRY_URL: http://127.0.0.1:8081
 
   # The Flink job (flink/): unit tests with Flink's operator harness, and the job jar.
   flink:

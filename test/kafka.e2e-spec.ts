@@ -1,6 +1,6 @@
 // The Kafka path against a real broker and MongoDB (test/e2e-kafka-env.ts): telegrams
 // in, readings stored and published; Flink's results (written here by hand) in, served
-// by the API. The Flink job itself is tested in flink/ (mvn verify).
+// by the API. JSON, or Avro with E2E_SCHEMA_REGISTRY_URL (the same codecs as the app). The Flink job itself is tested in flink/ (mvn verify).
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { getConnectionToken } from '@nestjs/mongoose';
 import { Test } from '@nestjs/testing';
@@ -9,13 +9,14 @@ import {
   Admin,
   Consumer,
   MessagesStreamModes,
-  stringDeserializers,
+  stringDeserializer,
 } from '@platformatic/kafka';
 import mongoose, { type Connection } from 'mongoose';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { AppModule } from '@/app.module.js';
 import { createProducer } from '@/common/kafka.js';
+import { codecFor, schemas } from '@/common/schema-registry.js';
 import { kafkaConfig, type KafkaConfig } from '@/config/kafka.config.js';
 import type { ReadingEvent } from '@/ingest/readings-publisher.js';
 
@@ -48,15 +49,28 @@ describe('Kafka path (e2e)', () => {
   let producer: ReturnType<typeof createProducer>;
   let kafka: KafkaConfig;
   const server = () => app.getHttpServer() as App;
-  const send = (topic: string, value: unknown, key = 'k', gateway = 'gw-1') =>
+  // A string goes as it is; an object as the topic's codec writes it (JSON for the
+  // telegrams, which the gateways send).
+  const encode = (topic: string, value: unknown) => {
+    if (typeof value === 'string') return Promise.resolve(Buffer.from(value));
+    if (topic === kafka.roomStatsTopic)
+      return codecFor(kafka, topic, schemas.roomStats).encode(value);
+    if (topic === kafka.alertsTopic)
+      return codecFor(kafka, topic, schemas.alert).encode(value);
+    return Promise.resolve(Buffer.from(JSON.stringify(value)));
+  };
+  const send = async (
+    topic: string,
+    value: unknown,
+    key = 'k',
+    gateway = 'gw-1',
+  ) =>
     producer.send({
       messages: [
         {
           topic,
           key,
-          value: Buffer.from(
-            typeof value === 'string' ? value : JSON.stringify(value),
-          ),
+          value: await encode(topic, value),
           headers: { gateway },
         },
       ],
@@ -142,8 +156,18 @@ describe('Kafka path (e2e)', () => {
       clientId: 'e2e-readings',
       groupId: `${kafka.clientId}-check`,
       bootstrapBrokers: brokers,
-      deserializers: stringDeserializers,
+      deserializers: {
+        key: stringDeserializer,
+        value: (data?: Buffer) => data ?? Buffer.alloc(0),
+        headerKey: stringDeserializer,
+        headerValue: stringDeserializer,
+      },
     });
+    const codec = codecFor<ReadingEvent>(
+      kafka,
+      kafka.readingsTopic,
+      schemas.reading,
+    );
     const stream = await consumer.consume({
       topics: [kafka.readingsTopic],
       mode: MessagesStreamModes.EARLIEST,
@@ -151,7 +175,8 @@ describe('Kafka path (e2e)', () => {
     });
     const events: ReadingEvent[] = [];
     for await (const msg of stream) {
-      events.push(JSON.parse(msg.value) as ReadingEvent);
+      const event = await codec.decode(msg.value);
+      if (event) events.push(event);
       if (events.length === 2) break;
     }
     await stream.close();
@@ -203,7 +228,7 @@ describe('Kafka path (e2e)', () => {
     // opens and then closes.
     await send(kafka.roomStatsTopic, stats);
     await send(kafka.roomStatsTopic, stats);
-    await send(kafka.roomStatsTopic, { id: 'broken' });
+    await send(kafka.roomStatsTopic, '{"id":"broken"}');
     await send(
       kafka.alertsTopic,
       { ...opened, type: 'door-open', at: start + 600_000 },

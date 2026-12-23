@@ -25,3 +25,6 @@ process.env.KAFKA_ROOM_STATS_TOPIC = `${run}.room-stats`;
 process.env.KAFKA_ALERTS_TOPIC = `${run}.alerts`;
 process.env.KAFKA_INGEST_GROUP = `${run}-ingest`;
 process.env.KAFKA_RESULTS_GROUP = `${run}-results`;
+// Avro through a schema registry (Karapace in CI), else JSON.
+if (process.env.E2E_SCHEMA_REGISTRY_URL)
+  process.env.SCHEMA_REGISTRY_URL = process.env.E2E_SCHEMA_REGISTRY_URL;

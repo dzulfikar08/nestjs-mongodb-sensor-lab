@@ -12,10 +12,15 @@
 #                               client certificate between brokers (CN kafka-broker)
 #   kafka-admin-tls.sealed.yaml admin.pem: the admin client (CN kafka-admin), for the
 #                               setup Job and scripts/kafka-chaos.ts
-#   kafka-users.sealed.yaml     a SCRAM password per client: bridge, ingest, flink, exporter
+#   kafka-users.sealed.yaml     a SCRAM password per client: bridge, ingest, flink,
+#                               exporter, registry (the schema registry's own)
 #   mosquitto-tls.sealed.yaml   tls.crt, tls.key: Mosquitto's certificate
 #   mosquitto-users.sealed.yaml passwd (user:password lines, hashed when Mosquitto
 #                               starts), and gateway and bridge on their own
+#   schema-registry-tls.sealed.yaml   tls.crt, tls.key: the schema registry's certificate
+#   schema-registry-users.sealed.yaml ingest, flink: their passwords for the registry
+#   schema-registry-auth.sealed.yaml  users.json: the same users with only the hashes
+#                               (Karapace's PBKDF2-SHA512), for the registry itself
 set -eu
 CONTEXT=${CONTEXT:-kiri}
 NS=sensorgrid-kafka
@@ -49,12 +54,28 @@ cert admin kafka-admin clientAuth
 # localhost: the simulator reaches it through `kubectl port-forward`.
 cert mosquitto mosquitto serverAuth \
   "DNS:mosquitto,DNS:mosquitto.$NS.svc.cluster.local,DNS:localhost,IP:127.0.0.1"
+cert schema-registry schema-registry serverAuth \
+  "DNS:schema-registry,DNS:schema-registry.$NS.svc.cluster.local,DNS:localhost,IP:127.0.0.1"
 cat broker.key broker.crt >broker.pem
 cat admin.key admin.crt >admin.pem
 
 pw() { openssl rand -hex 24; }
 # No trailing newline: the Secret value is the password as is (Go clients reject a newline).
-for u in bridge ingest flink exporter; do printf %s "$(pw)" >"kafka-$u"; done
+for u in bridge ingest flink exporter registry; do printf %s "$(pw)" >"kafka-$u"; done
+for u in ingest flink; do printf %s "$(pw)" >"registry-$u"; done
+# Karapace's user file: pbkdf2_hmac(sha512, password, salt, 5000), base64
+# (karapace.core.auth.hash_password; what its karapace_mkpasswd prints).
+python3 - <<'PY'
+import base64, hashlib, json, secrets
+users = []
+for name in ("ingest", "flink"):
+    password = open(f"registry-{name}").read()
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha512", password.encode(), salt.encode(), 5000)
+    users.append({"username": name, "algorithm": "sha512", "salt": salt,
+                  "password_hash": base64.b64encode(digest).decode()})
+json.dump({"users": users}, open("users.json", "w"))
+PY
 gateway=$(pw)
 bridge=$(pw)
 printf 'gateway:%s\nbridge:%s\n' "$gateway" "$bridge" >passwd
@@ -71,9 +92,14 @@ seal() {
 seal kafka-tls --from-file=broker.pem
 seal kafka-admin-tls --from-file=admin.pem
 seal kafka-users --from-file=bridge=kafka-bridge --from-file=ingest=kafka-ingest \
-  --from-file=flink=kafka-flink --from-file=exporter=kafka-exporter
+  --from-file=flink=kafka-flink --from-file=exporter=kafka-exporter \
+  --from-file=registry=kafka-registry
 seal mosquitto-tls --from-file=tls.crt=mosquitto.crt --from-file=tls.key=mosquitto.key
 seal mosquitto-users --from-file=passwd --from-literal=gateway="$gateway" \
   --from-literal=bridge="$bridge"
+seal schema-registry-tls --from-file=tls.crt=schema-registry.crt \
+  --from-file=tls.key=schema-registry.key
+seal schema-registry-users --from-file=ingest=registry-ingest --from-file=flink=registry-flink
+seal schema-registry-auth --from-file=users.json
 cp ca.crt "$out/ca.crt"
 echo "wrote ca.crt"

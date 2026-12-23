@@ -87,11 +87,18 @@ spec:
             - { name: config, mountPath: /mnt/shared/config }
             - { name: ca, mountPath: /etc/kafka/ca }
             - { name: tls, mountPath: /etc/kafka/tls }
+            # For the command-line tools: --command-config /etc/kafka/client/client.properties
+            - { name: client, mountPath: /etc/kafka/client }
       volumes:
         - name: config
           configMap:
             name: kafka-config
             items: [{ key: kafka-server.properties, path: server.properties }]
+        - name: client
+          configMap:
+            name: kafka-config
+            items:
+              [{ key: kafka-broker-client.properties, path: client.properties }]
         - { name: ca, configMap: { name: kafka-ca } }
         - { name: tls, secret: { secretName: kafka-tls } }
   volumeClaimTemplates:

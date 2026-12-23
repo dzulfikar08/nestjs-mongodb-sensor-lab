@@ -1,0 +1,24 @@
+{
+  "permissions": [
+    {
+      "username": "ingest",
+      "operation": "Write",
+      "resource": "Subject:sensorgrid\\.readings-value$"
+    },
+    {
+      "username": "ingest",
+      "operation": "Read",
+      "resource": "Subject:sensorgrid\\.(room-stats|alerts)-value$"
+    },
+    {
+      "username": "flink",
+      "operation": "Write",
+      "resource": "Subject:sensorgrid\\.(room-stats|alerts)-value$"
+    },
+    {
+      "username": "flink",
+      "operation": "Read",
+      "resource": "Subject:sensorgrid\\.readings-value$"
+    }
+  ]
+}

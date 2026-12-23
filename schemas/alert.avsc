@@ -1,0 +1,23 @@
+{
+  "type": "record",
+  "name": "Alert",
+  "namespace": "lab.sensorgrid",
+  "doc": "A door or window alert on sensorgrid.alerts. Written by the Flink job, kept by the NestJS app as one document per id.",
+  "fields": [
+    { "name": "id", "type": "string", "doc": "device|openedAt" },
+    {
+      "name": "type",
+      "type": "string",
+      "doc": "door-open: open longer than the threshold; door-closed: the same alert ends."
+    },
+    { "name": "tenantId", "type": "string" },
+    { "name": "deviceId", "type": "string" },
+    { "name": "room", "type": ["null", "string"], "default": null },
+    { "name": "openedAt", "type": "long", "doc": "Epoch ms." },
+    {
+      "name": "at",
+      "type": "long",
+      "doc": "When it was raised (door-open) or closed (door-closed)."
+    }
+  ]
+}
