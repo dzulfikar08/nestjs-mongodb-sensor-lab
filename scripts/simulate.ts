@@ -4,6 +4,8 @@
 // SIM_MQTT_URL=mqtt://gateway:gateway@127.0.0.1:1886 bun run demo:sim 50
 // The Kafka path reads Mosquitto through the bridge, so it needs no override.
 // Also sends a few unknown-device, teach-in and garbage telegrams, like a real radio does.
+// SIM_COPIES=3: every reading is heard by 3 gateways (gw-1..gw-3) and published by each,
+// with the same receivedAt, as copies the ingest's INGEST_DEDUPE should drop.
 import { readFileSync } from 'node:fs';
 import { connect } from 'mqtt';
 
@@ -20,6 +22,9 @@ const demo = JSON.parse(
 };
 const rate = Number(process.argv[2] ?? 20);
 const seconds = Number(process.argv[3] ?? 0);
+const copies = Number(process.env.SIM_COPIES ?? 1);
+// INGEST_DEDUPE=memory's window, to count what that mode keeps.
+const windowMs = Number(process.env.SIM_DEDUPE_MS ?? 2000);
 
 const hex = (bytes: number[]) =>
   Buffer.from(
@@ -96,10 +101,14 @@ client.on('connect', () => {
   let readings = 0; // telegrams that should end up as a stored reading
   // What INGEST_DEDUPE=key keeps: one reading per device, 1 s slot and payload.
   const keys = new Set<string>();
+  // What INGEST_DEDUPE=memory keeps, on one instance that sees them in this order: a
+  // reading unless its device's last kept one had the same payload within the window.
+  let memoryKeeps = 0;
+  const last = new Map<string, { data: string; at: number }>();
   const started = Date.now();
   const tick = setInterval(() => {
     for (let i = 0; i < rate / 10; i++) {
-      const gateway = `gw-${(sent % 3) + 1}`;
+      let gateways = [`gw-${(sent % 3) + 1}`];
       const roll = Math.random();
       let msg: object;
       if (roll < 0.01)
@@ -116,6 +125,17 @@ client.on('connect', () => {
         keys.add(
           `${d.eurid}|${Math.floor(now.getTime() / 1000)}|${telegram.data}`,
         );
+        const prev = last.get(d.eurid);
+        if (
+          !prev ||
+          prev.data !== telegram.data ||
+          now.getTime() - prev.at >= windowMs
+        ) {
+          memoryKeeps++;
+          last.set(d.eurid, { data: telegram.data, at: now.getTime() });
+        }
+        if (copies > 1)
+          gateways = Array.from({ length: copies }, (_, g) => `gw-${g + 1}`);
         msg = {
           senderId: d.eurid,
           ...telegram,
@@ -123,15 +143,16 @@ client.on('connect', () => {
           receivedAt: now.toISOString(),
         };
       }
-      client.publish(`gateways/${gateway}/telegrams`, JSON.stringify(msg), {
-        qos: 1,
-      });
+      for (const gateway of gateways)
+        client.publish(`gateways/${gateway}/telegrams`, JSON.stringify(msg), {
+          qos: 1,
+        });
       sent++;
     }
     if (seconds && Date.now() - started >= seconds * 1000) {
       clearInterval(tick);
       console.log(
-        `sent ${sent}, ${readings} of them readings, ${keys.size} distinct by device, second and payload (what INGEST_DEDUPE=key keeps)`,
+        `sent ${sent}${copies > 1 ? ` (each reading by ${copies} gateways)` : ''}, ${readings} of them readings, ${keys.size} distinct by device, second and payload (what INGEST_DEDUPE=key keeps), ${memoryKeeps} kept by INGEST_DEDUPE=memory on one instance`,
       );
       client.end();
     }

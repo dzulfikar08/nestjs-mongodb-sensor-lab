@@ -2,6 +2,10 @@ import { Inject, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { ingestConfig, type IngestConfig } from '@/config/ingest.config.js';
 import { DevicesService } from '@/devices/devices.service.js';
+import {
+  DiscoveredDevicesService,
+  type Sighting,
+} from '@/devices/discovered-devices.service.js';
 import { errorDetail } from '@/common/errors.js';
 import { decodeTelegram } from '@/profiles/eep.js';
 import { Reading } from '@/readings/reading.schema.js';
@@ -18,6 +22,7 @@ type DeviceRef = {
 // Device lookups are cached so ingest doesn't query MongoDB per telegram.
 // Trade-off: a deleted device keeps being accepted for up to this long.
 const CACHE_MS = 30_000;
+const EURID = /^[0-9A-F]{8}$/;
 
 // One promise per batch: settles when the batch is in MongoDB (or failed to get there).
 function batchPromise() {
@@ -38,6 +43,11 @@ export class TelegramProcessor implements OnModuleDestroy {
   private buffer: Reading[] = [];
   // Each buffered reading's room (its device's location), for the readings topic.
   private rooms: (string | undefined)[] = [];
+  // Each buffered reading's entry in the dedupe window (memory mode), so a failed
+  // batch can take its entries back out.
+  private windowEntries: (
+    { eurid: string; data: string; at: number } | undefined
+  )[] = [];
   private batchDone = batchPromise();
   private timer?: NodeJS.Timeout;
   private flushing: Promise<void> = Promise.resolve();
@@ -50,6 +60,9 @@ export class TelegramProcessor implements OnModuleDestroy {
     string,
     { data: string; at: number }
   >();
+  // Unknown radios heard since the last write, by EURID (INGEST_DISCOVERED).
+  private sightings = new Map<string, Sighting>();
+  private sightingsTimer?: NodeJS.Timeout;
 
   readonly stats = {
     received: 0,
@@ -67,6 +80,7 @@ export class TelegramProcessor implements OnModuleDestroy {
     private readonly devices: DevicesService,
     private readonly writer: ReadingsWriter,
     private readonly publisher: ReadingsPublisher,
+    private readonly discovered: DiscoveredDevicesService,
     @Inject(ingestConfig.KEY) private readonly config: IngestConfig,
   ) {}
 
@@ -84,8 +98,8 @@ export class TelegramProcessor implements OnModuleDestroy {
     const eurid = t.senderId.toUpperCase();
     const device = await this.lookup(eurid);
     if (!device) {
-      // A real platform would list these as "discovered devices" for commissioning.
       this.stats.unknownDevice++;
+      this.sighted(eurid, t.rorg, gatewayId, t.rssi, t.receivedAt);
       return;
     }
     const decoded = decodeTelegram(device.eep, t.rorg, t.data);
@@ -103,7 +117,8 @@ export class TelegramProcessor implements OnModuleDestroy {
       this.stats.invalid++;
       return;
     }
-    if (this.isRepeat(eurid, t.data, ts)) {
+    const entry = this.isRepeat(eurid, t.data, ts);
+    if (entry === 'repeat') {
       this.stats.duplicate++;
       return;
     }
@@ -115,6 +130,7 @@ export class TelegramProcessor implements OnModuleDestroy {
       gatewayId,
     });
     this.rooms.push(device.location);
+    this.windowEntries.push(entry);
     const done = this.batchDone.promise;
     if (this.buffer.length >= this.config.batchSize) void this.flush();
     else
@@ -129,22 +145,88 @@ export class TelegramProcessor implements OnModuleDestroy {
   }
 
   async onModuleDestroy() {
-    await this.flush();
+    await Promise.all([this.flush(), this.writeSightings()]);
   }
 
   // Dedupe "memory": the same payload from the same device within the window is another
-  // gateway's copy of one radio telegram. Sees only this instance's telegrams.
-  private isRepeat(eurid: string, data: string, ts: Date): boolean {
-    if (this.config.dedupe !== 'memory') return false;
+  // gateway's copy of one radio telegram. Sees only this instance's telegrams. Returns
+  // 'repeat', or the window entry the telegram made (undefined with dedupe off).
+  private isRepeat(eurid: string, data: string, ts: Date) {
+    if (this.config.dedupe !== 'memory') return undefined;
     const prev = this.lastPayload.get(eurid);
     if (
       prev &&
       prev.data === data &&
       Math.abs(prev.at - ts.getTime()) < this.config.dedupeMs
     )
-      return true;
-    this.lastPayload.set(eurid, { data, at: ts.getTime() });
-    return false;
+      return 'repeat';
+    const entry = { eurid, data, at: ts.getTime() };
+    this.lastPayload.set(eurid, { data, at: entry.at });
+    return entry;
+  }
+
+  // A failed batch is redelivered (acking after the write, and on Kafka). Without this,
+  // the window would still hold its telegrams and drop the redelivered copies as
+  // repeats: they would be acknowledged and never stored.
+  private forget(entries: typeof this.windowEntries) {
+    for (const e of entries) {
+      if (!e) continue;
+      const cur = this.lastPayload.get(e.eurid);
+      if (cur?.data === e.data && cur.at === e.at)
+        this.lastPayload.delete(e.eurid);
+    }
+  }
+
+  // An unknown radio: counted per EURID and written once per INGEST_FLUSH_MS, so a
+  // neighbour's chatty sensor costs one upsert a second, not one per telegram. Not
+  // tied to the telegram's ack: these are hints for commissioning, and a crash loses
+  // at most a second of counts.
+  private sighted(
+    eurid: string,
+    rorg: string,
+    gatewayId: string,
+    rssi: number | undefined,
+    receivedAt: string | undefined,
+  ) {
+    if (!this.config.discovered || !EURID.test(eurid)) return;
+    let at = receivedAt ? new Date(receivedAt) : new Date();
+    if (Number.isNaN(at.getTime())) at = new Date();
+    const s = this.sightings.get(eurid);
+    if (!s) {
+      this.sightings.set(eurid, {
+        eurid,
+        rorg,
+        firstSeenAt: at,
+        lastSeenAt: at,
+        count: 1,
+        gatewayId,
+        rssi,
+      });
+    } else {
+      s.count++;
+      if (at < s.firstSeenAt) s.firstSeenAt = at;
+      if (at >= s.lastSeenAt) {
+        Object.assign(s, { lastSeenAt: at, rorg, gatewayId, rssi });
+      }
+    }
+    this.sightingsTimer ??= setTimeout(
+      () => void this.writeSightings(),
+      this.config.flushMs,
+    );
+  }
+
+  private async writeSightings() {
+    clearTimeout(this.sightingsTimer);
+    this.sightingsTimer = undefined;
+    const batch = [...this.sightings.values()];
+    this.sightings = new Map();
+    try {
+      await this.discovered.record(batch);
+    } catch (err) {
+      this.log.warn(
+        `lost ${batch.length} discovered-device sightings: ${errorDetail(err)}`,
+      );
+    }
   }
 
   private async flushNow() {
@@ -152,9 +234,11 @@ export class TelegramProcessor implements OnModuleDestroy {
     this.timer = undefined;
     const batch = this.buffer;
     const rooms = this.rooms;
+    const entries = this.windowEntries;
     const done = this.batchDone;
     this.buffer = [];
     this.rooms = [];
+    this.windowEntries = [];
     this.batchDone = batchPromise();
     if (batch.length === 0) return done.resolve();
     try {
@@ -174,6 +258,7 @@ export class TelegramProcessor implements OnModuleDestroy {
       // Acking on receipt (the default), a failed batch is lost. Acking after the write,
       // its telegrams stay unacknowledged and the broker resends them after a reconnect.
       this.log.error(`failed batch of ${batch.length}: ${errorDetail(err)}`);
+      this.forget(entries);
       done.reject(err as Error);
     }
   }

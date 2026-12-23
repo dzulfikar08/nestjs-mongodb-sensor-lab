@@ -49,8 +49,8 @@ src/
   config/      typed, validated settings (app.config.ts, ingest.config.ts)
   common/      guards: API key → tenant, admin token
   tenants/     tenants and their API keys (stored hashed)
-  devices/     commissioning, device list, "last seen" state
-  readings/    time-series schema, ReadingsService (API reads), ReadingsWriter (ingest writes)
+  devices/     commissioning, device list, "last seen" state, discovered radios
+  readings/    time-series schema, ReadingsService (API reads), ReadingsWriter (ingest writes), hourly rollup
   ingest/      MQTT listener, AMQP and Kafka consumers, telegram parser, batching processor, readings publisher, ingest stats
   analytics/   the Flink job's results: room stats and alerts, their consumer and API
   bridge/      the MQTT-to-Kafka bridge (its own entry point, src/bridge.ts)
@@ -86,6 +86,7 @@ curl -H "x-api-key: $KEY" localhost:3000/devices
 curl -H "x-api-key: $KEY" "localhost:3000/devices/$DEV/readings?limit=5"
 curl -H "x-api-key: $KEY" "localhost:3000/devices/$DEV/readings/series?field=co2Ppm&bucket=1m"
 curl -H "x-admin-token: change-me" localhost:3000/ingest/stats
+curl -H "x-admin-token: change-me" localhost:3000/ingest/discovered   # radios nobody has commissioned
 ```
 
 Or open http://localhost:3000/docs, click Authorize and paste the key.
@@ -136,6 +137,7 @@ Read once at startup and validated: a bad value stops the app with a message ins
 | `INGEST_BATCH`, `INGEST_FLUSH_MS`               | `500`, `1000`                                 | write when the batch is full or this old                                                 |
 | `INGEST_SORT`                                   | `1`                                           | sort each batch by device before the insert                                              |
 | `INGEST_LAST_SEEN`                              | `1`                                           | keep each device's latest values on its document                                         |
+| `INGEST_DISCOVERED`                             | `1`                                           | list radios no tenant has commissioned ("Discovered radios")                             |
 | `INGEST_DEDUPE`, `INGEST_DEDUPE_MS`             | `none`                                        | `memory` (per instance, 2 s window) or `key` (unique key in MongoDB, 1 s slot)           |
 | `INGEST_MODE`, `COMPACT_MS`                     | `direct`, `0`                                 | `landing`: write to a plain collection and compact into the time series                  |
 | `INGEST_SOURCE`                                 | `mqtt`                                        | `amqp`: a RabbitMQ queue ("RabbitMQ ingest"); `kafka`: a Kafka topic ("Kafka and Flink") |
@@ -148,10 +150,35 @@ Read once at startup and validated: a bad value stops the app with a message ins
 | `KAFKA_IN_FLIGHT`                               | 10 × `INGEST_BATCH`                           | telegrams waiting for their batch per instance; also caps the batch size                 |
 | `KAFKA_RESULTS`                                 | `0`                                           | `1`: store the Flink job's room stats and alerts in MongoDB                              |
 | `KAFKA_CLIENT_ID`                               | `sensorgrid`                                  | prefix of the Kafka client ids                                                           |
+| `ROLLUP_MS`, `ROLLUP_LATE_HOURS`                | `0` (off), `3`                                | roll readings up by hour every N ms, recomputing the last hours ("Hourly rollups")       |
 
 The bridge (`bun run start:bridge`) reads `MQTT_URL`, `KAFKA_BROKERS`, `PORT`, `LOG_FORMAT`, `MQTT_SHARE_GROUP` (default `kafka-bridge`) and `MQTT_CLIENT_ID` (default `kafka-bridge-<hostname>`; keep it stable, it names the persistent session). The Flink job reads `KAFKA_BROKERS`, the topic names, `ROOM_STATS_WINDOW_SECONDS` (300), `DOOR_OPEN_ALERT_SECONDS` (600), `OUT_OF_ORDERNESS_SECONDS` (30), `IDLENESS_SECONDS` (60) and `DEDUPE_TTL_SECONDS` (3600).
 
 The non-default values exist so the benchmarks can compare them; `bench/README.md` has what each one costs.
+
+## Discovered radios
+
+Telegrams from a radio no tenant has commissioned used to be counted and dropped. Now the ingest also keeps one document per such EURID in `discovered_devices`: when it was first and last heard, how many telegrams, its telegram type, and the gateway and RSSI it was last heard with. `GET /ingest/discovered` lists them, most recently heard first, for whoever commissions devices.
+
+- **The operator's list, not a tenant's.** The exercise asked for `GET /devices/discovered`, but a radio has no tenant until it's commissioned, and gateways don't belong to tenants here. A tenant's list would show every radio near anyone's gateway, the neighbours' included. So it sits behind the admin token. With gateways registered per tenant, it could become a tenant's list of what their own gateways hear.
+- **One upsert per radio a second, not one per telegram.** The ingest counts sightings in memory and writes them every `INGEST_FLUSH_MS` with one `bulkWrite`: `$inc` the count, `$min` the first sighting, `$max` the last. `$min` rather than `$setOnInsert`, because several ingest pods write their counts in no particular order. The write isn't tied to the telegram's ack, since these are hints: a crash loses a second of counts.
+- **Commissioned radios drop out when read.** The list joins `devices` (`$lookup` on the live-device index) and leaves out any EURID that is live. The ingest caches each device lookup for 30 s, so a radio keeps being recorded for that long after it is commissioned. A device that's deleted and then heard again shows up again. Radios not heard for 7 days expire (TTL index). Sender ids that aren't 8 hex digits are not recorded.
+
+## Hourly rollups
+
+`ReadingsRollup` fills `readings_hourly` with one row per device and hour, from the raw readings with `$merge`. Per field it stores the sum, min, max and count, not the average, so hours add up into days exactly.
+
+- **When.** Every `ROLLUP_MS`, an interval registered with `@nestjs/schedule`'s `SchedulerRegistry`. Off by default, so the benchmarks run as they were measured; k8s sets 5 minutes on the API pods. The first run fills in everything the readings still hold (30 days), one day per aggregation. After that, each run recomputes from `ROLLUP_LATE_HOURS` (3) before its last end up to the last complete hour, and replaces those rows. Readings that arrive late, through a backlog, are picked up by the next run. Anything later than 3 hours reaches the raw readings but not the rollup.
+- **One pod at a time.** A lease in the `rollups` collection: an upsert that only matches when nobody holds it or the lease has expired. The same document records how far the rollup has run. A second run alongside the first would only rewrite the same rows, so the lease saves work and correctness doesn't depend on it. That's also why it isn't `@nestjs/locks`, which ships no MongoDB store.
+- **Where `series` uses it.** For ranges over 2 days in `1h` or `1d` buckets, once a run has finished. The whole hours the rollup covers come from `readings_hourly`. The partial hours at either end, and anything since the last run, come from the raw readings. The two are merged per bucket. The e2e test checks that a series reads the same before and after a rollup, edges included. Shorter ranges and minute buckets always read the raw readings. The API still caps a range at 31 days, though hourly rows are kept a year.
+- **`explain()`, before and after.** 864,000 seeded readings (20 devices, one a minute for 30 days), and a 29-day series for one device:
+
+  | `series`, 29 days, one device | MongoDB (`explain`, `executionStats`)                       | HTTP response |
+  | ----------------------------- | ----------------------------------------------------------- | ------------- |
+  | raw readings                  | 696 buckets fetched, 41,760 readings unpacked, 39 ms        | 28–37 ms      |
+  | `readings_hourly`             | 696 rows fetched through `{tenantId, deviceId, hour}`, 1 ms | 6–11 ms       |
+
+  Both returned the same 696 hourly and 29 daily points. The time series is already compact (one bucket per device and hour at this rate), so the saving is in unpacking and grouping 41,760 readings, not in reading them from disk. The first rollup of all 864,000 readings took under 2 seconds.
 
 ## RabbitMQ ingest (`INGEST_SOURCE=amqp`)
 
@@ -420,6 +447,20 @@ k exec mqtt-kafka-bridge-0 -- wget -qO- localhost:3000/stats
 - **Broker kills** (`bun scripts/kafka-chaos.ts`). 6 rounds on a fresh topic like the real ones (6 partitions, 3 replicas), each Kafka's verifiable producer sending 20,000 numbered messages at 500/s (`acks=all`, idempotent) with brokers force-deleted 10 s in: one broker (kafka-0, -1, -2) and two (0+1, 1+2, 2+0). All 6 passed: every one of the 120,000 acknowledged messages was read back, none twice. With one broker down the longest gap between acknowledgements was 81–513 ms; with two, writes stopped for 11–13 s and resumed when one came back, with no errors. All three were back in sync 32 s after the kill. The same 6 rounds again once the brokers talked over TLS (the producer on the admin listener with its certificate) all passed too: one broker down, 71–1,179 ms; two, 13–25 s; back in sync after 33 s. Results in `docs/results/kafka-chaos.jsonl`. Not tested: the node itself failing, which takes all three (they share it).
 - **Authentication and TLS** (k3s, 23 December). Every client connected over TLS as its own user: the bridge, ingest, Flink (`security.protocol = SASL_SSL`, its password resolved from the pod's environment) and kafka-exporter to Kafka, the bridge to Mosquitto on 8883. Refused on Kafka: a plaintext client, a wrong password, and the `bridge` user reading or writing `sensorgrid.readings` (`TopicAuthorizationException`); a pod the network policy doesn't admit to 9094 couldn't connect at all. Refused on Mosquitto: an anonymous client, a wrong password, a client that doesn't trust the lab CA, and `gateway` publishing outside its topic. A `gateway` subscriber received none of the telegrams of a 60-second simulator run at 50/s over mqtts, which stored 2,405 readings; all consumer groups were back at lag 0 within a minute.
 - **The schema registry** (k3s, 23 December). Switched the running deployment from JSON to Avro: Flink restored from checkpoint 2812 with the new job graph, a 60-second simulator run stored 2,219 readings, and Flink's room stats and alerts reached MongoDB through Avro (both sides registered their subjects, version 1 each; the newer records on the topics are no longer JSON). As `ingest`, the registry refused a reading schema with a new required field (409, "Incompatibilities: battery"), a write to Flink's subject, no credentials and a wrong password. With the registry scaled to 0 and ingest restarted, ingest stored 1,471 readings but kept 1,955 telegrams uncommitted; a minute after the registry was back every group was at lag 0, MongoDB had no extra copies, and Flink had written the windows. CI runs the Kafka e2e test twice, in JSON and in Avro against Karapace.
+- **Dedupe in memory instead of the MongoDB key** (exercise 7; k3s, 23 December). The bridge keys telegrams by EURID, so all copies of a device's telegrams reach one ingest pod, and `INGEST_DEDUPE=memory` looked as if it could replace `key`. Five 60-second simulator runs at 50 readings/s, each reading published by three gateways (`SIM_COPIES=3`). "Extra copies" are readings stored more than once with the same device, time and values:
+
+  | `INGEST_DEDUPE` | Ingest pods                     | Stored | Extra copies | Simulator's count for the mode |
+  | --------------- | ------------------------------- | ------ | ------------ | ------------------------------ |
+  | `memory`        | 1                               | 1,807  | 92           | 1,704                          |
+  | `memory`        | 3                               | 1,870  | 124          | 1,741                          |
+  | `memory`        | 3, scaled to 4 and back mid-run | 1,793  | 90           | 1,693                          |
+  | `memory`        | 3, one `kill -9`ed mid-run      | 1,876  | 104          | 1,765                          |
+  | `key`           | 3, one `kill -9`ed mid-run      | 2,187  | 0            | 2,187                          |
+
+  What happens to the window during a rebalance: the partitions move and their devices' windows stay behind on the old pod, so the new owner starts empty. Only a copy that lands on the other side of the handoff from its twin gets through, though. The client waits for every telegram it has read from a revoked partition and commits them before handing it over, and copies of one telegram sit next to each other in the partition. The rebalances and the kill added nothing measurable, and no reading was stored twice from the same gateway (a redelivery) in any run.
+
+  Memory mode leaks for another reason: the order copies arrive in. The two bridges share an MQTT subscription, so one device's copies reach Kafka interleaved (R1 from gw-1, R2 from gw-1, R1 from gw-2), and a window that keeps only each device's last payload stores the late R1. That let 5–7% copies through on a single pod. A window holding every payload of the last 2 seconds would catch those, but it would also drop a genuine A, B, A within the window, and it would change what bench section 6 measured. So the k3s overlay stays on `key`. These runs also found a bug, now fixed: in memory mode a batch that failed to insert stayed in the window, so its redelivered telegrams were dropped as repeats, committed and lost.
+
 - **The alert.** `bun scripts/flink-chaos.ts alert` scales the JobManager to zero: `FlinkJobNotRunning` fired after 142 s (its 2 minutes plus scrape and evaluation intervals) and cleared once the job was back.
 - **Benchmarks:** below.
 - **Tests.** `bun run test:e2e:kafka` against a real broker (telegrams in, readings stored and published with one shared id, results stored and served, tenant isolation), unit tests for the parsing and keys, and the Flink tests; CI runs all of them with a Kafka service container.
@@ -644,7 +685,7 @@ Still a single-node lab, on purpose:
 - **EURID:** a sensor's 32-bit radio ID, 8 hex digits, printed on the device. It identifies the device in every telegram.
 - **Equipment profile (EEP):** how to read a telegram's data bytes. `A5-09-04` is CO2, humidity and temperature. This lab has four, in `src/profiles/eep.ts`. Check the scaling against the public profile specification before trusting it.
 - **Telegram types (RORG):** `A5` = 4BS (4 data bytes), `D5` = 1BS (1 byte). Bit 3 of the last byte is the LRN bit: 0 means a teach-in (pairing) telegram, not data.
-- **Commissioning:** a tenant registers a EURID and its profile. Telegrams from unregistered radios are counted and dropped.
+- **Commissioning:** a tenant registers a EURID and its profile. Telegrams from unregistered radios are counted, listed for the operator ("Discovered radios") and dropped.
 - **Several gateways** usually hear one telegram, so the same reading arrives more than once.
 
 ## Where each NestJS idea lives
@@ -658,6 +699,7 @@ Still a single-node lab, on purpose:
 | Typed config with `registerAs`, validated at startup                                                            | `src/config/`                                                                                                                       |
 | Guards and a custom parameter decorator                                                                         | `src/common/api-key.guard.ts`, `src/common/admin.guard.ts`                                                                          |
 | Lifecycle hooks: connect on start, flush on shutdown, `enableShutdownHooks()`                                   | `src/ingest/mqtt-listener.ts`, `src/ingest/telegram-processor.ts`, `src/main.ts`                                                    |
+| A scheduled job whose interval comes from config: `SchedulerRegistry.addInterval`                               | `src/readings/readings-rollup.ts`                                                                                                   |
 | OpenAPI from decorators, typed responses, every error documented with one shared schema                         | `@ApiProperty`, `@ApiOkResponse`, `@ApiNotFoundResponse` etc., `src/common/error-response.dto.ts`, `SwaggerModule` in `src/main.ts` |
 | Liveness and readiness                                                                                          | `src/health/health.controller.ts`                                                                                                   |
 | A second entry point with its own small module (no database), from the same code and image                      | `src/bridge.ts`, `src/bridge/bridge.module.ts`                                                                                      |
@@ -677,6 +719,9 @@ Still a single-node lab, on purpose:
 | Compound indexes that match the queries                                                      | bottom of `reading.schema.ts` and `device.schema.ts`          |
 | Aggregation: `$match` → `$group` by `$dateTrunc` → `$sort`, with the field name whitelisted  | `ReadingsService.series`                                      |
 | Batched writes: unordered `insertMany`, `bulkWrite`                                          | `ReadingsWriter.insertBatch`, `DevicesService.recordLastSeen` |
+| Counting upserts from several writers: `$inc`, `$min`, `$max` with `upsert`                  | `DiscoveredDevicesService.record`                             |
+| An anti-join: `$lookup` with a pipeline, then `$match` on an empty array                     | `DiscoveredDevicesService.list`                               |
+| A rollup with `$merge` (`on` a unique index, `whenMatched: 'replace'`), and a lease          | `ReadingsRollup`, used by `ReadingsService.series`            |
 | A unique key beside a time series, which can't have one                                      | `ReadingsWriter.claimKeys`                                    |
 | Idempotent writes of at-least-once input: upsert by the producer's id                        | `AnalyticsService.saveRoomStats`/`saveAlert`                  |
 | `.lean()` and projections on read paths                                                      | `devices.service.ts`, `readings.service.ts`                   |
@@ -687,11 +732,11 @@ Look inside with `docker compose exec mongo mongosh sensorgrid`, then for exampl
 
 1. **Read the flow.** Follow one telegram from `scripts/simulate.ts` to a row in `readings`. Why does `meta` hold the tenant and device but not the values?
 2. **Add a profile.** Add `F6-02-01` (rocker switch, RORG `F6`): it has no LRN bit and its status byte matters. Write the decoder test first.
-3. **Discovered devices.** Instead of dropping unknown radios, keep a `discoveredDevices` collection (EURID, first and last seen, gateway, count) and add `GET /devices/discovered`. Use an upsert with `$setOnInsert` and `$inc`.
+3. **Discovered devices.** Instead of dropping unknown radios, keep a `discoveredDevices` collection (EURID, first and last seen, gateway, count) and add `GET /devices/discovered`. Use an upsert with `$setOnInsert` and `$inc`. _Done, with changes: "Discovered radios"._
 4. **Cache invalidation.** Deleting a device leaves it in the ingest cache for 30 s. Fix that with `@nestjs/event-emitter` (`device.deleted` → evict).
-5. **Rollups.** Fill a `readings_hourly` collection with `$merge` from a scheduled job (`@nestjs/schedule`) and use it in `series` for ranges over 2 days. Compare `explain()` before and after.
+5. **Rollups.** Fill a `readings_hourly` collection with `$merge` from a scheduled job (`@nestjs/schedule`) and use it in `series` for ranges over 2 days. Compare `explain()` before and after. _Done: "Hourly rollups"._
 6. **Webhooks.** Let a tenant register a URL and a threshold (for example `co2Ppm > 1000`) and POST when it's crossed. Sign the body with HMAC and retry with backoff.
-7. **Dedupe in memory on Kafka.** The Kafka path keys telegrams by EURID, so all copies of one device's telegrams reach the same instance, and `INGEST_DEDUPE=memory` could replace the MongoDB key (bench section 6 shows why it can't with an MQTT shared subscription). Try it with three ingest pods. What happens to the window during a rebalance?
+7. **Dedupe in memory on Kafka.** The Kafka path keys telegrams by EURID, so all copies of one device's telegrams reach the same instance, and `INGEST_DEDUPE=memory` could replace the MongoDB key (bench section 6 shows why it can't with an MQTT shared subscription). Try it with three ingest pods. What happens to the window during a rebalance? _Answered under "Checked" in "Kafka and Flink"._
 8. **Sharding.** If `readings` were sharded, what would the shard key be, and why not `ts` alone?
 9. **Load.** Run `bun run demo:sim 2000` and watch `/ingest/stats`. What breaks first: the broker, Node's event loop, or MongoDB? Measure before changing anything.
 

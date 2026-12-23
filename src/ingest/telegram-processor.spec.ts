@@ -1,0 +1,122 @@
+import { describe, expect, it } from 'bun:test';
+import { Types } from 'mongoose';
+import type { IngestConfig } from '@/config/ingest.config.js';
+import type { DevicesService } from '@/devices/devices.service.js';
+import type {
+  DiscoveredDevicesService,
+  Sighting,
+} from '@/devices/discovered-devices.service.js';
+import type { Reading } from '@/readings/reading.schema.js';
+import type { ReadingsWriter } from '@/readings/readings.writer.js';
+import type { ReadingsPublisher } from './readings-publisher.js';
+import { TelegramProcessor } from './telegram-processor.js';
+
+const KNOWN = '0581A3F2';
+const tenantId = new Types.ObjectId();
+
+function setup(config: Partial<IngestConfig> = {}) {
+  const stored: Reading[] = [];
+  const sightings: Sighting[][] = [];
+  let failNext = false;
+  const devices = {
+    findForIngest: (eurid: string) =>
+      Promise.resolve(eurid === KNOWN ? { tenantId, eep: 'A5-02-05' } : null),
+    recordLastSeen: () => Promise.resolve(),
+  } as unknown as DevicesService;
+  const writer = {
+    insertBatch: (docs: Reading[]) => {
+      if (failNext) {
+        failNext = false;
+        return Promise.reject(new Error('MongoDB is down'));
+      }
+      stored.push(...docs);
+      return Promise.resolve(docs);
+    },
+  } as unknown as ReadingsWriter;
+  const publisher = {
+    publish: () => Promise.resolve(),
+  } as unknown as ReadingsPublisher;
+  const discovered = {
+    record: (s: Sighting[]) => (sightings.push(s), Promise.resolve()),
+  } as unknown as DiscoveredDevicesService;
+  const processor = new TelegramProcessor(
+    devices,
+    writer,
+    publisher,
+    discovered,
+    {
+      batchSize: 100,
+      flushMs: 10,
+      dedupe: 'none',
+      dedupeMs: 2000,
+      updateLastSeen: false,
+      discovered: true,
+      ...config,
+    } as IngestConfig,
+  );
+  return {
+    processor,
+    stored,
+    sightings,
+    failNextBatch: () => (failNext = true),
+  };
+}
+
+const telegram = (senderId: string, data: string, receivedAt?: string) =>
+  JSON.stringify({ senderId, rorg: 'A5', data, receivedAt });
+const at = '2026-12-23T10:00:00.000Z';
+
+describe('TelegramProcessor', () => {
+  it('drops another gateway copy in memory mode', async () => {
+    const { processor, stored } = setup({ dedupe: 'memory' });
+    const first = processor.handle('gw-1', telegram(KNOWN, '0000800A', at));
+    await processor.handle('gw-2', telegram(KNOWN, '0000800A', at));
+    await first;
+    expect(stored).toHaveLength(1);
+    expect(processor.stats.duplicate).toBe(1);
+  });
+
+  it('stores a redelivered telegram after its batch failed, in memory mode', async () => {
+    const { processor, stored, failNextBatch } = setup({ dedupe: 'memory' });
+    failNextBatch();
+    await expect(
+      processor.handle('gw-1', telegram(KNOWN, '0000800A', at)),
+    ).rejects.toThrow('MongoDB is down');
+    // The broker sends it again: it is not a repeat of a reading that was never stored.
+    await processor.handle('gw-1', telegram(KNOWN, '0000800A', at));
+    expect(stored).toHaveLength(1);
+    expect(processor.stats.duplicate).toBe(0);
+  });
+
+  it('counts unknown radios per EURID and writes them together', async () => {
+    const { processor, sightings } = setup();
+    await processor.handle('gw-1', telegram('DEADBEEF', '00000008', at));
+    await processor.handle(
+      'gw-2',
+      telegram('deadbeef', '00000008', '2026-12-23T10:00:05.000Z'),
+    );
+    await processor.handle('gw-1', telegram('not-a-eurid', '00000008', at));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(sightings).toEqual([
+      [
+        {
+          eurid: 'DEADBEEF',
+          rorg: 'A5',
+          firstSeenAt: new Date(at),
+          lastSeenAt: new Date('2026-12-23T10:00:05.000Z'),
+          count: 2,
+          gatewayId: 'gw-2',
+          rssi: undefined,
+        },
+      ],
+    ]);
+    expect(processor.stats.unknownDevice).toBe(3);
+  });
+
+  it('records no unknown radios with INGEST_DISCOVERED off', async () => {
+    const { processor, sightings } = setup({ discovered: false });
+    await processor.handle('gw-1', telegram('DEADBEEF', '00000008', at));
+    await processor.onModuleDestroy();
+    expect(sightings.flat()).toEqual([]);
+  });
+});
