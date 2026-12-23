@@ -2,11 +2,13 @@ import { Module, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD, APP_PIPE } from '@nestjs/core';
 import { MongooseModule } from '@nestjs/mongoose';
+import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { RateLimitGuard } from './common/rate-limit.guard.js';
 import { appConfig, type AppConfig } from './config/app.config.js';
 import { ingestConfig } from './config/ingest.config.js';
 import { kafkaConfig } from './config/kafka.config.js';
+import { rollupConfig } from './config/rollup.config.js';
 import { AnalyticsModule } from './analytics/analytics.module.js';
 import { DevicesModule } from './devices/devices.module.js';
 import { HealthModule } from './health/health.module.js';
@@ -18,7 +20,7 @@ import { TenantsModule } from './tenants/tenants.module.js';
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
-      load: [appConfig, ingestConfig, kafkaConfig],
+      load: [appConfig, ingestConfig, kafkaConfig, rollupConfig],
     }),
     MongooseModule.forRootAsync({
       inject: [appConfig.KEY],
@@ -38,6 +40,8 @@ import { TenantsModule } from './tenants/tenants.module.js';
         skipIf: () => app.rateLimitPerMin === 0,
       }),
     }),
+    // For the readings rollup's interval (ROLLUP_MS).
+    ScheduleModule.forRoot(),
     HealthModule,
     TenantsModule,
     DevicesModule,

@@ -44,6 +44,10 @@ spec:
             - { name: RATE_LIMIT_PER_MIN, value: '600' }
             - { name: LOG_FORMAT, value: json }
             - { name: ACCESS_LOG, value: '1' }
+            # Roll readings up by hour every 5 minutes, for long series (readings-rollup.ts).
+            # Only here: the ingest pods don't serve series. A lease keeps API replicas
+            # from running it twice at once.
+            - { name: ROLLUP_MS, value: '300000' }
           resources:
             requests: { cpu: 50m, memory: 128Mi }
             limits: { memory: 512Mi }

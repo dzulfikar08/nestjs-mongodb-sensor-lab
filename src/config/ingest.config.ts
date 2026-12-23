@@ -54,6 +54,8 @@ export const ingestConfig = registerAs('ingest', () => {
     sortBatches: flag(process.env, 'INGEST_SORT', true),
     // Keep each device's latest values on its document.
     updateLastSeen: flag(process.env, 'INGEST_LAST_SEEN', true),
+    // List radios no tenant has commissioned in discovered_devices (GET /ingest/discovered).
+    discovered: flag(process.env, 'INGEST_DISCOVERED', true),
     // direct: into the time series. landing: a plain collection, compacted later.
     mode: oneOf(process.env, 'INGEST_MODE', ['direct', 'landing'], 'direct'),
     // Landing mode: compact every N ms (0 = only through POST /ingest/compact).

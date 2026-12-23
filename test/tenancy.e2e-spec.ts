@@ -12,6 +12,9 @@ import { AppModule } from '@/app.module.js';
 import { configureHttp } from '@/common/http.js';
 import { appConfig, type AppConfig } from '@/config/app.config.js';
 import { DevicesService } from '@/devices/devices.service.js';
+import { TelegramProcessor } from '@/ingest/telegram-processor.js';
+import { Reading } from '@/readings/reading.schema.js';
+import { ReadingsRollup } from '@/readings/readings-rollup.js';
 import { openApiConfig } from '@/openapi.js';
 
 describe('tenant isolation (e2e)', () => {
@@ -334,6 +337,106 @@ describe('tenant isolation (e2e)', () => {
     expect(docs.headers['content-security-policy']).toContain(
       "default-src 'self'",
     );
+  });
+
+  it('lists radios no tenant has commissioned, until one does', async () => {
+    const http = request(server());
+    const tenant = (
+      await http.post('/tenants').set(admin).send({ name: 'D' }).expect(201)
+    ).body as Tenant;
+    const processor = app.get(TelegramProcessor);
+    const heard = (gw: string, receivedAt: string) =>
+      processor.handle(
+        gw,
+        JSON.stringify({
+          senderId: '05C0FFEE',
+          rorg: 'A5',
+          data: '00000008',
+          rssi: -70,
+          receivedAt,
+        }),
+      );
+    await heard('gw-1', '2026-12-23T09:00:00.000Z');
+    await heard('gw-2', '2026-12-23T09:00:00.000Z');
+    await processor.onModuleDestroy(); // writes the sightings now
+    await heard('gw-1', '2026-12-23T09:05:00.000Z');
+    await processor.onModuleDestroy();
+
+    await http.get('/ingest/discovered').expect(401);
+    const list = await http.get('/ingest/discovered').set(admin).expect(200);
+    expect(list.body).toEqual([
+      {
+        eurid: '05C0FFEE',
+        rorg: 'A5',
+        firstSeenAt: '2026-12-23T09:00:00.000Z',
+        lastSeenAt: '2026-12-23T09:05:00.000Z',
+        count: 3,
+        gatewayId: 'gw-1',
+        rssi: -70,
+      },
+    ]);
+    await http
+      .post('/devices')
+      .set('x-api-key', tenant.apiKey)
+      .send({ eurid: '05C0FFEE', eep: 'A5-02-05', name: 'Found' })
+      .expect(201);
+    expect(
+      (await http.get('/ingest/discovered').set(admin).expect(200)).body,
+    ).toEqual([]);
+  });
+
+  it('serves long series from the hourly rollup, with the same numbers', async () => {
+    const http = request(server());
+    const tenant = (
+      await http.post('/tenants').set(admin).send({ name: 'R' }).expect(201)
+    ).body as Tenant;
+    await http
+      .post('/devices')
+      .set('x-api-key', tenant.apiKey)
+      .send({ eurid: '0A11CE00', eep: 'A5-02-05', name: 'Rolled' })
+      .expect(201);
+    const device = await app.get(DevicesService).get(tenant.id, '0A11CE00');
+    // Four days of a reading every 10 minutes.
+    const t0 = Date.parse('2026-12-01T00:00:00.000Z');
+    const readings = Array.from({ length: 4 * 144 }, (_, i) => ({
+      ts: new Date(t0 + i * 600_000 + 7_000),
+      meta: {
+        tenantId: device.tenantId,
+        deviceId: '0A11CE00',
+        eep: 'A5-02-05',
+      },
+      values: { temperatureC: 20 + (i % 17) / 4 },
+    }));
+    await app
+      .get<Connection>(getConnectionToken())
+      .model<Reading>(Reading.name)
+      .insertMany(readings);
+
+    const series = async (bucket: string) =>
+      (
+        await http
+          .get('/devices/0A11CE00/readings/series')
+          .set('x-api-key', tenant.apiKey)
+          .query({
+            field: 'temperatureC',
+            bucket,
+            // Not on the hour, so both ends are partial hours.
+            from: '2026-12-01T05:17:00.000Z',
+            to: '2026-12-04T22:41:00.000Z',
+          })
+          .expect(200)
+      ).body as { points: unknown[] };
+    const rawHourly = await series('1h');
+    const rawDaily = await series('1d');
+    // Rolled up to 3 December 12:00: the rest of the range still comes from the
+    // raw readings.
+    const run = await app
+      .get(ReadingsRollup)
+      .run(Date.parse('2026-12-03T12:30:00.000Z'));
+    expect(run?.until).toEqual(new Date('2026-12-03T12:00:00.000Z'));
+    expect(await series('1h')).toEqual(rawHourly);
+    expect(await series('1d')).toEqual(rawDaily);
+    expect(rawHourly.points).toHaveLength(90);
   });
 
   // Last: it uses up this client's budget (RATE_LIMIT_PER_MIN=300 in e2e-env.ts).
