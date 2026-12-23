@@ -18,6 +18,7 @@ resources:
   - flink.yaml
   - garage.yaml
   - monitoring.yaml
+  - alertmanager-telegram.sealed.yaml # bot token and chat id, sealed for this cluster
   - network-policy.yaml
 configMapGenerator:
   - name: mosquitto-config
@@ -28,6 +29,8 @@ configMapGenerator:
     files: [garage-setup.sh]
   - name: prometheus-config
     files: [prometheus.yml, alerts.yml]
+  - name: alertmanager-config
+    files: [alertmanager.yml]
 secretGenerator:
   - name: sensorgrid-env
     literals:

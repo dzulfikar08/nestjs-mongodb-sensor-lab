@@ -4,7 +4,10 @@ useDefault = true
 
 [[allowlists]]
 description = "SealedSecrets: ciphertext only the cluster's Sealed Secrets controller can decrypt (k8s/platform/sealed-secrets)"
-paths = ['''^k8s/overlays/prod/secrets/[^/]+\.yaml$''']
+paths = [
+  '''^k8s/overlays/prod/secrets/[^/]+\.yaml$''',
+  '''^k8s/overlays/[^/]+/[^/]+\.sealed\.yaml$''',
+]
 
 [[allowlists]]
 description = "Local RabbitMQ users: salted hashes of the lab passwords the README prints (each password is the user's name). Production's are sealed."

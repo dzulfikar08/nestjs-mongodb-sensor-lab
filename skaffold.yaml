@@ -48,7 +48,7 @@ profiles:
   # The Kafka and Flink path (k8s/overlays/kafka, namespace sensorgrid-kafka):
   #   skaffold run -p kafka      skaffold delete -p kafka
   # Also builds the Flink job's image. API on 3004, MQTT (gateways, the simulator) on
-  # 1889, Flink's web UI on 8084, Prometheus (alerts) on 9094.
+  # 1889, Flink's web UI on 8084, Prometheus (alerts) on 9094, Alertmanager on 9095.
   - name: kafka
     build:
       local:
@@ -104,4 +104,11 @@ profiles:
           namespace: sensorgrid-kafka,
           port: 9090,
           localPort: 9094,
+        }
+      - {
+          resourceType: service,
+          resourceName: alertmanager,
+          namespace: sensorgrid-kafka,
+          port: 9093,
+          localPort: 9095,
         }
