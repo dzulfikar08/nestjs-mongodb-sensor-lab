@@ -58,6 +58,30 @@ spec:
     - to: [{ podSelector: { matchLabels: { app: rabbitmq } } }]
       ports: [{ port: 5672 }]
 ---
+# Ingest pods send the tenants' webhooks: https to public addresses only. The private
+# ranges are excepted here too, so a URL that resolves inside the cluster or the home
+# network is refused twice: by the sender's address check, and by the network.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sensorgrid-ingest-webhooks
+spec:
+  podSelector:
+    matchLabels: { app: sensorgrid-ingest }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+              - 127.0.0.0/8
+      ports: [{ port: 443 }]
+---
 # Only the app's pods and the backup job talk to MongoDB.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

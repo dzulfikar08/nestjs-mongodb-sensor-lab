@@ -1,3 +1,4 @@
+import type { WebhooksService } from '@/webhooks/webhooks.service.js';
 import { describe, expect, it } from 'bun:test';
 import { Types } from 'mongoose';
 import type { IngestConfig } from '@/config/ingest.config.js';
@@ -48,6 +49,7 @@ function setup(config: Partial<IngestConfig> = {}) {
     writer,
     publisher,
     discovered,
+    { evaluate: () => Promise.resolve() } as unknown as WebhooksService,
     {
       batchSize: 100,
       flushMs: 10,
