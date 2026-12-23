@@ -1,0 +1,43 @@
+# What would have caught the Flink outage of 22 December 2026 within minutes instead of a
+# day: the JobManager crash-looped on a broken HA file, so the job reported no metrics
+# at all, no checkpoint completed, and nothing read sensorgrid.readings.
+groups:
+  - name: sensorgrid-kafka
+    rules:
+      - alert: FlinkJobNotRunning
+        # No uptime from the job at all: the JobManager is down, crash-looping, or the
+        # job isn't running. (absent() also fires if the metrics stop being scraped.)
+        expr: absent(flink_jobmanager_job_uptime{job_name="sensorgrid"} > 0)
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: The Flink job "sensorgrid" is not running
+      - alert: FlinkCheckpointsStalled
+        # Checkpoints run every 30 s; none completing in 5 minutes means the job is stuck
+        # or its storage is failing.
+        expr: increase(flink_jobmanager_job_numberOfCompletedCheckpoints{job_name="sensorgrid"}[5m]) == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: No Flink checkpoint has completed in 5 minutes
+      - alert: FlinkJobRestarting
+        expr: increase(flink_jobmanager_job_numRestarts{job_name="sensorgrid"}[10m]) > 2
+        labels: { severity: warning }
+        annotations:
+          summary: The Flink job restarted {{ $value | printf "%.0f" }} times in 10 minutes
+      - alert: KafkaConsumerLagGrowing
+        # A consumer group (ingest, Flink, results) is behind and falling further behind.
+        # kafka-exporter reports -1 for a partition with no committed offset: count it as 0.
+        expr:
+          sum by (consumergroup) (clamp_min(kafka_consumergroup_lag, 0)) > 1000
+          and sum by (consumergroup) (delta(clamp_min(kafka_consumergroup_lag, 0)[10m:1m])) > 0
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: Consumer group {{ $labels.consumergroup }} is {{ $value | printf "%.0f" }} messages behind and growing
+      - alert: MonitoringTargetDown
+        expr: up == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: Prometheus can't scrape {{ $labels.job }} at {{ $labels.instance }}

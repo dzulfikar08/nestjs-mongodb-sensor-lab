@@ -14,6 +14,7 @@ spec:
         - podSelector: { matchLabels: { app: mqtt-kafka-bridge } }
         - podSelector: { matchLabels: { app: flink } }
         - podSelector: { matchLabels: { app: kafka-topics } }
+        - podSelector: { matchLabels: { app: kafka-exporter } }
         - podSelector: { matchLabels: { app: kafka } }
       ports: [{ port: 9092 }]
     - from: [{ podSelector: { matchLabels: { app: kafka } } }]
@@ -76,9 +77,74 @@ spec:
     - from: [{ podSelector: { matchLabels: { app: flink } } }]
       ports: [{ port: 6121 }, { port: 6122 }, { port: 6123 }, { port: 6124 }]
     - ports: [{ port: 8081 }] # web UI and REST
+    - from: [{ podSelector: { matchLabels: { app: prometheus } } }]
+      ports: [{ port: 9249 }]
   egress:
     - to: [{ podSelector: { matchLabels: { app: flink } } }]
       ports: [{ port: 6121 }, { port: 6122 }, { port: 6123 }, { port: 6124 }]
     - to: [{ podSelector: { matchLabels: { app: kafka } } }]
       ports: [{ port: 9092 }]
+    - to: [{ podSelector: { matchLabels: { app: garage } } }]
+      ports: [{ port: 3900 }]
     - ports: [{ port: 6443 }]
+---
+# Garage: Flink reads and writes objects; the setup Job uses the admin API. It reaches
+# nothing (one node, so no RPC to peers).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: garage
+spec:
+  podSelector:
+    matchLabels: { app: garage }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: flink } } }]
+      ports: [{ port: 3900 }]
+    - from: [{ podSelector: { matchLabels: { app: garage-setup } } }]
+      ports: [{ port: 3903 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: garage-setup
+spec:
+  podSelector:
+    matchLabels: { app: garage-setup }
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: garage } } }]
+      ports: [{ port: 3903 }]
+---
+# Prometheus scrapes Flink and kafka-exporter; its web UI is open in the namespace like
+# Flink's.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prometheus
+spec:
+  podSelector:
+    matchLabels: { app: prometheus }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports: [{ port: 9090 }]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: flink } } }]
+      ports: [{ port: 9249 }]
+    - to: [{ podSelector: { matchLabels: { app: kafka-exporter } } }]
+      ports: [{ port: 9308 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kafka-exporter
+spec:
+  podSelector:
+    matchLabels: { app: kafka-exporter }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: prometheus } } }]
+      ports: [{ port: 9308 }]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: kafka } } }]
+      ports: [{ port: 9092 }]

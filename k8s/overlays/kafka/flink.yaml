@@ -3,8 +3,10 @@
 # and the latest checkpoint in ConfigMaps (labelled with the cluster id), so a restarted
 # JobManager resumes the job from that checkpoint instead of starting it over. That needs
 # the Kubernetes API, hence the service account and the API egress rule.
-# Checkpoints and HA files go to one volume both pods mount (single node: ReadWriteOnce
-# is per node). Production puts them in object storage (s3://) instead.
+# Checkpoints and HA files go to Garage, an S3 store in this namespace (garage.yaml).
+# They used to sit on a local-path volume: when the node lost power mid-checkpoint, the
+# HA file pointing at checkpoint 1700 was left empty and the JobManager crash-looped for
+# a day. An S3 PUT is all or nothing, and Garage syncs to disk before it answers.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -30,20 +32,18 @@ subjects:
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: flink-ha }
 ---
 apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: flink-data
-spec:
-  accessModes: [ReadWriteOnce]
-  resources: { requests: { storage: 2Gi } }
----
-apiVersion: v1
 kind: ConfigMap
 metadata:
   name: flink-config
 data:
   # Appended to the image's config.yaml by its entrypoint. Short windows and alert
   # threshold for a demo, as in docker-compose (the job's defaults: 300 s, 600 s).
+  # No comments inside FLINK_PROPERTIES: the entrypoint doesn't parse them. Flink 2 nests
+  # the flat keys into YAML, so one key can't also be the prefix of another (s3.endpoint
+  # and s3.endpoint.region): the region goes under Hadoop's own name, fs.s3a. In it:
+  # checkpoints and HA files on Garage (s3://flink, path-style; the key comes from
+  # AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY); up to 3 failed checkpoints in a row
+  # (a storage hiccup) before the job restarts; metrics for Prometheus on port 9249.
   FLINK_PROPERTIES: |
     jobmanager.rpc.address: flink-jobmanager
     jobmanager.rpc.port: 6123
@@ -55,10 +55,16 @@ data:
     taskmanager.numberOfTaskSlots: 2
     parallelism.default: 2
     execution.checkpointing.interval: 30s
-    execution.checkpointing.dir: file:///flink-data/checkpoints
+    execution.checkpointing.dir: s3://flink/checkpoints
+    execution.checkpointing.tolerable-failed-checkpoints: 3
     state.backend.type: hashmap
     high-availability.type: kubernetes
-    high-availability.storageDir: file:///flink-data/ha
+    high-availability.storageDir: s3://flink/ha
+    s3.endpoint: http://garage:3900
+    s3.path.style.access: true
+    fs.s3a.endpoint.region: garage
+    metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+    metrics.reporter.prom.port: 9249
     kubernetes.cluster-id: sensorgrid-flink
     kubernetes.namespace: sensorgrid-kafka
   ROOM_STATS_WINDOW_SECONDS: '60'
@@ -112,12 +118,30 @@ spec:
           env:
             - name: POD_IP
               valueFrom: { fieldRef: { fieldPath: status.podIP } }
+            # The S3 filesystem ships in the image's opt/; the entrypoint enables it.
+            - {
+                name: ENABLE_BUILT_IN_PLUGINS,
+                value: flink-s3-fs-hadoop-2.3.1.jar,
+              }
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                {
+                  secretKeyRef:
+                    { name: garage-credentials, key: FLINK_ACCESS_KEY_ID },
+                }
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                {
+                  secretKeyRef:
+                    { name: garage-credentials, key: FLINK_SECRET_ACCESS_KEY },
+                }
           envFrom:
             - configMapRef: { name: flink-config }
           ports:
             - { name: rpc, containerPort: 6123 }
             - { name: blob, containerPort: 6124 }
             - { name: ui, containerPort: 8081 }
+            - { name: metrics, containerPort: 9249 }
           resources:
             requests: { cpu: 100m, memory: 768Mi }
             limits: { memory: 768Mi }
@@ -129,9 +153,9 @@ spec:
             allowPrivilegeEscalation: false
             capabilities: { drop: [ALL] }
           volumeMounts:
-            - { name: data, mountPath: /flink-data }
+            - { name: tmp, mountPath: /tmp }
       volumes:
-        - { name: data, persistentVolumeClaim: { claimName: flink-data } }
+        - { name: tmp, emptyDir: {} }
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -159,11 +183,30 @@ spec:
         - name: taskmanager
           image: sensorgrid-flink
           args: [taskmanager]
+          env:
+            # The S3 filesystem ships in the image's opt/; the entrypoint enables it.
+            - {
+                name: ENABLE_BUILT_IN_PLUGINS,
+                value: flink-s3-fs-hadoop-2.3.1.jar,
+              }
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                {
+                  secretKeyRef:
+                    { name: garage-credentials, key: FLINK_ACCESS_KEY_ID },
+                }
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                {
+                  secretKeyRef:
+                    { name: garage-credentials, key: FLINK_SECRET_ACCESS_KEY },
+                }
           envFrom:
             - configMapRef: { name: flink-config }
           ports:
             - { name: rpc, containerPort: 6122 }
             - { name: data, containerPort: 6121 }
+            - { name: metrics, containerPort: 9249 }
           resources:
             requests: { cpu: 200m, memory: 1Gi }
             limits: { memory: 1Gi }
@@ -175,6 +218,6 @@ spec:
             allowPrivilegeEscalation: false
             capabilities: { drop: [ALL] }
           volumeMounts:
-            - { name: data, mountPath: /flink-data }
+            - { name: tmp, mountPath: /tmp }
       volumes:
-        - { name: data, persistentVolumeClaim: { claimName: flink-data } }
+        - { name: tmp, emptyDir: {} }

@@ -1,0 +1,11 @@
+{"at":"2026-12-23T01:35:28.297Z","round":0,"target":"jobmanager","ok":true,"lastCompletedBefore":1753,"restoredFrom":1755,"firstCheckpointAfter":1756,"recoveredSeconds":17.2}
+{"at":"2026-12-23T01:36:10.619Z","round":1,"target":"taskmanager","ok":true,"lastCompletedBefore":1756,"restoredFrom":1757,"firstCheckpointAfter":1758,"recoveredSeconds":33.4}
+{"at":"2026-12-23T01:37:01.011Z","round":2,"target":"jobmanager+taskmanager","ok":true,"lastCompletedBefore":1758,"restoredFrom":1758,"firstCheckpointAfter":1760,"recoveredSeconds":19.3}
+{"at":"2026-12-23T01:37:29.331Z","round":3,"target":"garage","ok":true,"lastCompletedBefore":1760,"restoredFrom":null,"firstCheckpointAfter":1762,"recoveredSeconds":16.9}
+{"at":"2026-12-23T01:38:16.113Z","round":4,"target":"jobmanager+garage","ok":true,"lastCompletedBefore":1762,"restoredFrom":1763,"firstCheckpointAfter":1764,"recoveredSeconds":22.5}
+{"at":"2026-12-23T01:38:41.034Z","round":5,"target":"jobmanager","ok":true,"lastCompletedBefore":1764,"restoredFrom":1765,"firstCheckpointAfter":1766,"recoveredSeconds":12.5}
+{"at":"2026-12-23T01:39:18.585Z","round":6,"target":"taskmanager","ok":true,"lastCompletedBefore":1766,"restoredFrom":1767,"firstCheckpointAfter":1768,"recoveredSeconds":34.3}
+{"at":"2026-12-23T01:39:51.480Z","round":7,"target":"jobmanager+taskmanager","ok":true,"lastCompletedBefore":1768,"restoredFrom":1769,"firstCheckpointAfter":1770,"recoveredSeconds":24}
+{"at":"2026-12-23T01:40:24.759Z","round":8,"target":"garage","ok":true,"lastCompletedBefore":1770,"restoredFrom":null,"firstCheckpointAfter":1772,"recoveredSeconds":18.8}
+{"at":"2026-12-23T01:40:50.670Z","round":9,"target":"jobmanager+garage","ok":true,"lastCompletedBefore":1772,"restoredFrom":1773,"firstCheckpointAfter":1774,"recoveredSeconds":22.1}
+{"at":"2026-12-23T01:44:47.768Z","test":"alert","alert":"FlinkJobNotRunning","firedSeconds":142,"jobBackSeconds":6}

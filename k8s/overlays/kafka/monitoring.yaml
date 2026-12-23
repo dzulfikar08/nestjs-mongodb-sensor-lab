@@ -1,0 +1,130 @@
+# Metrics and alerts for the Kafka path: Prometheus (prometheus.yml, alerts.yml), fed by
+# Flink's Prometheus reporter and by kafka-exporter for consumer lag. Firing alerts show
+# on Prometheus's Alerts page (Skaffold forwards it to localhost:9094). There's no
+# Alertmanager: in production it would page someone.
+apiVersion: v1
+kind: Service
+metadata:
+  name: flink-metrics # headless: one A record per Flink pod, for Prometheus's DNS discovery
+spec:
+  clusterIP: None
+  selector: { app: flink }
+  ports:
+    - { name: metrics, port: 9249 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-exporter
+spec:
+  selector: { app: kafka-exporter }
+  ports:
+    - { name: metrics, port: 9308 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-exporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: kafka-exporter }
+  template:
+    metadata:
+      labels: { app: kafka-exporter }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # kafka-exporter exits if no broker answers when it starts (it has no retry), and
+        # Skaffold restarts Kafka with everything else: wait for the port first.
+        - name: wait-for-kafka
+          image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
+          # Kafka keeps an idle connection open, so curl gives up after 3 s either way;
+          # time_connect is non-zero only if the TCP connection was made.
+          command:
+            - /bin/sh
+            - -c
+            - >-
+              until [ "$(curl -s -o /dev/null --connect-timeout 2 --max-time 3 -w '%{time_connect}'
+              telnet://kafka:9092 </dev/null)" != 0.000000 ]; do sleep 2; done
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 32Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+      containers:
+        - name: kafka-exporter
+          image: danielqsj/kafka-exporter:v1.12.0@sha256:c3e9a1ee6bdaea3f912e59d6faf2acde71264fa6182823bdd4626dd67fbc3451
+          args: [--kafka.server=kafka:9092]
+          ports:
+            - { name: metrics, containerPort: 9308 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: metrics }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+spec:
+  selector: { app: prometheus }
+  ports:
+    - { name: web, port: 9090 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: prometheus }
+  template:
+    metadata:
+      labels: { app: prometheus }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=3d # a lab: alerts, not history
+          ports:
+            - { name: web, containerPort: 9090 }
+          readinessProbe:
+            httpGet: { path: /-/ready, port: web }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 384Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: config, mountPath: /etc/prometheus }
+            - { name: data, mountPath: /prometheus }
+      volumes:
+        - { name: config, configMap: { name: prometheus-config } }
+        - { name: data, emptyDir: { sizeLimit: 1Gi } }

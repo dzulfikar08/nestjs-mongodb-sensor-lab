@@ -16,15 +16,31 @@ resources:
   - mosquitto.yaml
   - bridge.yaml
   - flink.yaml
+  - garage.yaml
+  - monitoring.yaml
   - network-policy.yaml
 configMapGenerator:
   - name: mosquitto-config
     files: [mosquitto.conf]
+  - name: garage-config
+    files: [garage.toml]
+  - name: garage-setup
+    files: [garage-setup.sh]
+  - name: prometheus-config
+    files: [prometheus.yml, alerts.yml]
 secretGenerator:
   - name: sensorgrid-env
     literals:
       - ADMIN_TOKEN=kafka-admin-token-for-the-k8s-lab-only
       - MONGODB_URI=mongodb://sensorgrid:sensorgrid@mongo-0.mongo:27017/sensorgrid
+  # Garage's cluster secret and admin token, and the S3 key Flink uses (lab values; Garage
+  # wants hex: a GK-prefixed 24-digit key id and 64-digit secrets).
+  - name: garage-credentials
+    literals:
+      - RPC_SECRET=1ab0000000000000000000000000000000000000000000000000000000000001
+      - ADMIN_TOKEN=garage-admin-token-for-the-k8s-lab-only
+      - FLINK_ACCESS_KEY_ID=GK1ab000000000000000000001
+      - FLINK_SECRET_ACCESS_KEY=1ab0000000000000000000000000000000000000000000000000000000000002
   - name: mongo-credentials
     literals:
       - ROOT_USERNAME=root
