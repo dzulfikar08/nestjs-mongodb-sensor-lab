@@ -1,6 +1,7 @@
 import { Module, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD, APP_PIPE } from '@nestjs/core';
+import { EventEmitterModule } from '@nestjs/event-emitter';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerModule } from '@nestjs/throttler';
@@ -40,6 +41,8 @@ import { TenantsModule } from './tenants/tenants.module.js';
         skipIf: () => app.rateLimitPerMin === 0,
       }),
     }),
+    // device.changed and friends (src/devices/device-events.ts).
+    EventEmitterModule.forRoot(),
     // For the readings rollup's interval (ROLLUP_MS).
     ScheduleModule.forRoot(),
     HealthModule,

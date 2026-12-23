@@ -1,6 +1,12 @@
 import { Inject, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { OnEvent } from '@nestjs/event-emitter';
 import { Types } from 'mongoose';
 import { ingestConfig, type IngestConfig } from '@/config/ingest.config.js';
+import {
+  DEVICE_CHANGED,
+  DEVICES_RESYNC,
+  type DeviceChanged,
+} from '@/devices/device-events.js';
 import { DevicesService } from '@/devices/devices.service.js';
 import {
   DiscoveredDevicesService,
@@ -19,8 +25,9 @@ type DeviceRef = {
   location?: string;
 } | null;
 
-// Device lookups are cached so ingest doesn't query MongoDB per telegram.
-// Trade-off: a deleted device keeps being accepted for up to this long.
+// Device lookups are cached so ingest doesn't query MongoDB per telegram. A change
+// to a device evicts its entry (device.changed); the expiry is the backstop for a
+// change that never arrives (src/devices/device-events.ts).
 const CACHE_MS = 30_000;
 const EURID = /^[0-9A-F]{8}$/;
 
@@ -277,8 +284,23 @@ export class TelegramProcessor implements OnModuleDestroy {
           : null,
       );
     this.cache.set(eurid, { ref, until: Date.now() + CACHE_MS });
-    ref.catch(() => this.cache.delete(eurid)); // retry next time
+    ref.catch(() => {
+      // Retry next time, unless an eviction already replaced the entry.
+      if (this.cache.get(eurid)?.ref === ref) this.cache.delete(eurid);
+    });
     return ref;
+  }
+
+  // A lookup in flight when the device changed may have read the old state; dropping
+  // its entry means the next telegram asks again instead of reusing it.
+  @OnEvent(DEVICE_CHANGED)
+  evict(e: DeviceChanged): void {
+    this.cache.delete(e.eurid);
+  }
+
+  @OnEvent(DEVICES_RESYNC)
+  evictAll(): void {
+    this.cache.clear();
   }
 }
 

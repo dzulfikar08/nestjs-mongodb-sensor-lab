@@ -5,8 +5,10 @@ import {
   NotFoundException,
   OnModuleInit,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, mongo, Types } from 'mongoose';
+import { DEVICE_CHANGED, type DeviceChanged } from './device-events.js';
 import { Device, OLD_INDEXES } from './device.schema.js';
 import { CommissionDeviceDto } from './dto.js';
 
@@ -29,6 +31,7 @@ export class DevicesService implements OnModuleInit {
 
   constructor(
     @InjectModel(Device.name) private readonly devices: Model<Device>,
+    private readonly events: EventEmitter2,
   ) {}
 
   // Mongoose builds new indexes but never drops old ones, so drop what earlier versions
@@ -60,6 +63,7 @@ export class DevicesService implements OnModuleInit {
         name: dto.name,
         location: dto.location,
       });
+      await this.changed(device.eurid, 'commissioned');
       return device.toObject();
     } catch (err) {
       if (err instanceof mongo.MongoServerError && err.code === DUPLICATE_KEY) {
@@ -103,14 +107,15 @@ export class DevicesService implements OnModuleInit {
     return device;
   }
 
-  // Soft delete. Ingest stops accepting the device once its cache entry expires
-  // (up to 30 s, see telegram-processor.ts); its readings stay until their TTL.
+  // Soft delete. Ingest stops accepting the device as soon as the change reaches it
+  // (device-events.ts); its readings stay until their TTL.
   async remove(tenantId: string, eurid: string): Promise<void> {
     const res = await this.devices.updateOne(this.owned(tenantId, eurid), {
       $set: { deletedAt: new Date() },
     });
     if (res.matchedCount === 0)
       throw new NotFoundException(`device ${eurid} not found`);
+    await this.changed(eurid, 'deleted');
   }
 
   // Undoes the most recent delete of this EURID. 409 if the radio ID has been
@@ -130,6 +135,7 @@ export class DevicesService implements OnModuleInit {
         .lean();
       if (!device)
         throw new NotFoundException(`no deleted device ${eurid} to restore`);
+      await this.changed(device.eurid, 'restored');
       return device;
     } catch (err) {
       if (err instanceof mongo.MongoServerError && err.code === DUPLICATE_KEY) {
@@ -162,6 +168,14 @@ export class DevicesService implements OnModuleInit {
       })),
       { ordered: false },
     );
+  }
+
+  // Awaited, so when the request returns the change is published to other processes.
+  private async changed(eurid: string, change: DeviceChanged['change']) {
+    await this.events.emitAsync(DEVICE_CHANGED, {
+      eurid: eurid.toUpperCase(),
+      change,
+    } satisfies DeviceChanged);
   }
 
   // Every lookup by the API: this tenant's live device. Deleted ones are "not found".
