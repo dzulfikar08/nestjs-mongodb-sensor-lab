@@ -1,0 +1,6 @@
+{"at":"2026-12-23T07:07:28.645Z","round":1,"killed":["kafka-0"],"sent":20000,"acked":20000,"ackedBeforeKill":4763,"errors":{},"maxAckGapMs":90,"consumed":20000,"lost":0,"duplicates":0,"healthyAfterKillSec":32,"ok":true}
+{"at":"2026-12-23T07:08:35.416Z","round":2,"killed":["kafka-0","kafka-1"],"sent":20000,"acked":20000,"ackedBeforeKill":4782,"errors":{},"maxAckGapMs":11145,"consumed":20000,"lost":0,"duplicates":0,"healthyAfterKillSec":32,"ok":true}
+{"at":"2026-12-23T07:09:41.979Z","round":3,"killed":["kafka-1"],"sent":20000,"acked":20000,"ackedBeforeKill":4759,"errors":{},"maxAckGapMs":81,"consumed":20000,"lost":0,"duplicates":0,"healthyAfterKillSec":32,"ok":true}
+{"at":"2026-12-23T07:10:48.481Z","round":4,"killed":["kafka-1","kafka-2"],"sent":20000,"acked":20000,"ackedBeforeKill":4778,"errors":{},"maxAckGapMs":13256,"consumed":20000,"lost":0,"duplicates":0,"healthyAfterKillSec":32,"ok":true}
+{"at":"2026-12-23T07:11:54.986Z","round":5,"killed":["kafka-2"],"sent":20000,"acked":20000,"ackedBeforeKill":4791,"errors":{},"maxAckGapMs":513,"consumed":20000,"lost":0,"duplicates":0,"healthyAfterKillSec":32,"ok":true}
+{"at":"2026-12-23T07:13:01.474Z","round":6,"killed":["kafka-2","kafka-0"],"sent":20000,"acked":20000,"ackedBeforeKill":4798,"errors":{},"maxAckGapMs":13023,"consumed":20000,"lost":0,"duplicates":0,"healthyAfterKillSec":32,"ok":true}

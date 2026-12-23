@@ -35,6 +35,21 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: Consumer group {{ $labels.consumergroup }} is {{ $value | printf "%.0f" }} messages behind and growing
+      - alert: KafkaBrokerDown
+        # Three brokers; with two the cluster still takes writes (min.insync.replicas=2),
+        # but one more failure stops them.
+        expr: kafka_brokers < 3
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: Only {{ $value | printf "%.0f" }} of 3 Kafka brokers are in the cluster
+      - alert: KafkaUnderReplicated
+        # A partition with a replica out of sync: a broker is down or can't keep up.
+        expr: sum(kafka_topic_partition_under_replicated_partition) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: '{{ $value | printf "%.0f" }} Kafka partitions are under-replicated'
       - alert: MonitoringTargetDown
         expr: up == 0
         for: 5m
