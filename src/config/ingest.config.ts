@@ -40,6 +40,15 @@ export const ingestConfig = registerAs('ingest', () => {
     mqttClientId: optional(process.env, 'MQTT_CLIENT_ID'),
     // Set: instances in the same group share the telegrams (MQTT shared subscription).
     mqttShareGroup: optional(process.env, 'MQTT_SHARE_GROUP'),
+    // MQTT: readings buffered or being written (telegrams decoded but not yet stored) before the
+    // listener stops reading from the broker; it reads again at half. Acking on receipt,
+    // nothing else bounds them: under a load the event loop or MongoDB can't keep up
+    // with, they grew to 1.75 GB (README "Load: what breaks first"). Paused, the broker
+    // keeps the rest in its queue, where they are counted and, if it overflows, dropped
+    // visibly. 100 batches by default: a 600,000-telegram drain (bench-kafka.ts) peaked
+    // between 25,000 and 30,000 and must never pause (README). 0 turns it off. AMQP and
+    // Kafka are bounded by AMQP_PREFETCH and KAFKA_IN_FLIGHT.
+    mqttMaxPending: int(process.env, 'INGEST_MAX_PENDING', 100 * batchSize),
     // receipt: mqtt.js acks on arrival (a crash loses the batch buffer).
     // after-write: acks once the batch is stored (a crash redelivers; see bench/README.md).
     ack: oneOf(
