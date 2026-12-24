@@ -1,0 +1,34 @@
+# README exercise 8: a small sharded cluster for scripts/shard-lab.ts. Not used by the app,
+# the benchmarks or docker compose's default project. One config server and three shards,
+# each a one-node replica set, behind one mongos on 127.0.0.1:27030. The shards are also
+# on 27031..27033 so the lab can count what landed on each one.
+#   docker compose -f infra/sharding/compose.yml -p sensorgrid-shards up -d
+#   bun scripts/shard-lab.ts
+#   docker compose -f infra/sharding/compose.yml -p sensorgrid-shards down -v
+x-mongod: &mongod
+  image: mongo:8
+  # Small caches: five mongods share the Docker VM with the rest of the lab.
+  entrypoint:
+    [mongod, --bind_ip_all, --port, '27017', --wiredTigerCacheSizeGB, '0.25']
+services:
+  cfg:
+    <<: *mongod
+    command: [--configsvr, --replSet, cfg]
+  shard1:
+    <<: *mongod
+    command: [--shardsvr, --replSet, shard1]
+    ports: ['127.0.0.1:27031:27017']
+  shard2:
+    <<: *mongod
+    command: [--shardsvr, --replSet, shard2]
+    ports: ['127.0.0.1:27032:27017']
+  shard3:
+    <<: *mongod
+    command: [--shardsvr, --replSet, shard3]
+    ports: ['127.0.0.1:27033:27017']
+  mongos:
+    image: mongo:8
+    depends_on: [cfg, shard1, shard2, shard3]
+    entrypoint:
+      [mongos, --bind_ip_all, --port, '27017', --configdb, cfg/cfg:27017]
+    ports: ['127.0.0.1:27030:27017']
