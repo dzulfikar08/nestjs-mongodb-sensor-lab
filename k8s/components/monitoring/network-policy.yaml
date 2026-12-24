@@ -1,0 +1,67 @@
+# On top of k8s/base/network-policy.yaml (default deny both ways, DNS allowed).
+# Prometheus scrapes RabbitMQ's plugin and kube-state-metrics and sends to Alertmanager;
+# its UI is reached with port-forward, which network policies don't affect.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prometheus
+spec:
+  podSelector:
+    matchLabels: { app: prometheus }
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: rabbitmq } } }]
+      ports: [{ port: 15692 }]
+    - to: [{ podSelector: { matchLabels: { app: kube-state-metrics } } }]
+      ports: [{ port: 8080 }]
+    - to: [{ podSelector: { matchLabels: { app: alertmanager } } }]
+      ports: [{ port: 9093 }]
+---
+# Added to the base's rabbitmq policy: Prometheus may reach the metrics port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rabbitmq-metrics
+spec:
+  podSelector:
+    matchLabels: { app: rabbitmq }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: prometheus } } }]
+      ports: [{ port: 15692 }]
+---
+# Alertmanager takes alerts from Prometheus and sends them to Telegram's API (https to a
+# public address), the one connection out of the cluster.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alertmanager
+spec:
+  podSelector:
+    matchLabels: { app: alertmanager }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: prometheus } } }]
+      ports: [{ port: 9093 }]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10]
+      ports: [{ port: 443 }]
+---
+# kube-state-metrics reads the API server (k3s serves it on the node, port 6443, which no
+# pod selector can name; the ClusterIP 10.43.0.1:443 is rewritten to it first).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kube-state-metrics
+spec:
+  podSelector:
+    matchLabels: { app: kube-state-metrics }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: prometheus } } }]
+      ports: [{ port: 8080 }]
+  egress:
+    - ports: [{ port: 6443 }]

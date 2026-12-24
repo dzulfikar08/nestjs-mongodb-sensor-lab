@@ -1,0 +1,83 @@
+# What would tell us the RabbitMQ path stopped storing telegrams: MongoDB, RabbitMQ or the
+# ingest down, an OOM kill (MongoDB's, at 20,000/s in the load test), a backlog, dead
+# letters, or no backup. The ingest acks only telegrams it stored, so RabbitMQ's acks are
+# the rate of stored telegrams.
+groups:
+  - name: sensorgrid
+    rules:
+      - alert: IngestNotStoring
+        # Telegrams are waiting, and none were acked (stored) in 5 minutes: MongoDB is
+        # down or refusing writes, or every ingest pod is stuck.
+        expr: >-
+          sum(rabbitmq_detailed_queue_messages{queue="sensorgrid.telegrams"}) > 0
+          and on() sum(increase(rabbitmq_global_messages_acknowledged_total[5m])) == 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: Telegrams are waiting in RabbitMQ and none were stored in 10 minutes
+      - alert: IngestNoConsumers
+        expr: rabbitmq_detailed_queue_consumers{queue="sensorgrid.telegrams"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: No ingest pod is consuming sensorgrid.telegrams
+      - alert: TelegramBacklog
+        # Normally under 1,000 even at 5,000 telegrams/s (README, "Load: what breaks first").
+        expr: rabbitmq_detailed_queue_messages_ready{queue="sensorgrid.telegrams"} > 10000
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: '{{ $value | printf "%.0f" }} telegrams are waiting in RabbitMQ'
+      - alert: TelegramsDeadLettered
+        # A telegram failed 5 deliveries and was parked. It stays until someone moves it
+        # back (README, "RabbitMQ ingest": move them), so this repeats until the queue is empty.
+        expr: rabbitmq_detailed_queue_messages{queue="sensorgrid.telegrams.dead"} > 0
+        labels: { severity: warning }
+        annotations:
+          summary: '{{ $value | printf "%.0f" }} telegrams are in sensorgrid.telegrams.dead'
+      - alert: MongoDown
+        expr: kube_statefulset_status_replicas_ready{statefulset="mongo"} < 1
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: MongoDB is not ready
+      - alert: RabbitMQDown
+        expr: kube_statefulset_status_replicas_ready{statefulset="rabbitmq"} < 1
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: RabbitMQ is not ready; gateways can't deliver
+      - alert: WorkloadUnavailable
+        expr: kube_deployment_status_replicas_available{deployment=~"sensorgrid-api|sensorgrid-ingest"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: '{{ $labels.deployment }} has no available pod'
+      - alert: ContainerOOMKilled
+        expr: >-
+          kube_pod_container_status_last_terminated_reason{reason="OOMKilled"} == 1
+          and on(namespace, pod, container) increase(kube_pod_container_status_restarts_total[10m]) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: '{{ $labels.container }} in {{ $labels.pod }} was OOM-killed (memory limit reached)'
+      - alert: ContainerRestarting
+        expr: increase(kube_pod_container_status_restarts_total[15m]) > 2
+        labels: { severity: warning }
+        annotations:
+          summary: '{{ $labels.container }} in {{ $labels.pod }} restarted {{ $value | printf "%.0f" }} times in 15 minutes'
+      - alert: BackupMissing
+        # The CronJob runs at 02:17 UTC; over 26 hours means last night's run failed or
+        # didn't start. (absent() covers a CronJob that has never succeeded.)
+        expr: >-
+          time() - kube_cronjob_status_last_successful_time{cronjob="mongo-backup"} > 26 * 3600
+          or absent(kube_cronjob_status_last_successful_time{cronjob="mongo-backup"})
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: No successful MongoDB backup in over 26 hours
+      - alert: MonitoringTargetDown
+        expr: up == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: Prometheus can't scrape {{ $labels.job }} at {{ $labels.instance }}

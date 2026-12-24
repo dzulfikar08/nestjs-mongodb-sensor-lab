@@ -14,6 +14,11 @@ resources:
   # GATEWAY_PASSWORD and ADMIN_PASSWORD for RabbitMQ (the definitions hold only hashes).
   # No pod reads it: it's where an operator looks them up.
   - secrets/rabbitmq-users.yaml
+  # Telegram bot token and chat id for Alertmanager (the same chat as the Kafka path).
+  - secrets/alertmanager-telegram.yaml
+# Prometheus, Alertmanager and kube-state-metrics: alerts to Telegram (README, "Production").
+components:
+  - ../../components/monitoring
 patches:
   # RabbitMQ reads its definitions only at start, and a sealed Secret's name has no
   # content hash. Bump this when you reseal rabbitmq-definitions; Argo CD then rolls the pod.
@@ -38,5 +43,5 @@ images:
   # file>` shows what runs.
   - name: sensorgrid
     newName: ghcr.io/dzulfikar08/nestjs-mongodb-sensor-lab
-    newTag: 53c762774c5e7449a257d751675c644efd0c5d42
-    digest: sha256:263e313428593483ba187750a044506916f7a8eb699a543c06734fea31eb1e33
+    newTag: 64bfe56dae934de7d098fd45b1c70c75e79010ab
+    digest: sha256:11a79b68bd4b8abc84885ca18b597579b4363c1ddd1da5e09f4b6a46aa9da528

@@ -1,0 +1,26 @@
+# Prometheus for the RabbitMQ path (monitoring.yaml). ${POD_NAMESPACE} becomes a label on
+# every alert, so the Telegram message says which namespace it came from.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels: { namespace: '${POD_NAMESPACE}' }
+rule_files: [/etc/prometheus/alerts.yml]
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager:9093']
+scrape_configs:
+  # rabbitmq_prometheus: totals (acks, received) on /metrics ...
+  - job_name: rabbitmq
+    static_configs:
+      - targets: ['rabbitmq:15692']
+  # ... and one series per queue on /metrics/detailed, for the families named here.
+  - job_name: rabbitmq-queues
+    metrics_path: /metrics/detailed
+    params:
+      family: [queue_coarse_metrics, queue_consumer_count]
+    static_configs:
+      - targets: ['rabbitmq:15692']
+  - job_name: kube-state-metrics
+    static_configs:
+      - targets: ['kube-state-metrics:8080']

@@ -643,6 +643,7 @@ k8s/base/                  the workloads (below), PDBs, network policies, backup
 k8s/overlays/dev/          namespace sensorgrid-dev, plain lab secrets; deployed by Skaffold
 k8s/overlays/prod/         namespace sensorgrid, sealed secrets, image from GHCR; deployed by Argo CD
 k8s/overlays/kafka/        namespace sensorgrid-kafka: the Kafka and Flink path instead of RabbitMQ; Skaffold profile kafka
+k8s/components/monitoring/ Prometheus, Alertmanager and kube-state-metrics, alerts to Telegram; included by prod
 k8s/platform/sealed-secrets/   the Sealed Secrets controller (pinned release)
 k8s/argocd/install/        Argo CD itself (pinned release)
 k8s/argocd/apps/           what Argo CD deploys: itself, Sealed Secrets, sensorgrid (two AppProjects)
@@ -763,6 +764,28 @@ bun run demo:seed
 To change a secret, make a plain Secret with `--dry-run=client -o yaml`, pipe it through `kubeseal --context kiri --format yaml --namespace sensorgrid`, commit the output, then restart the pods that read it (Secrets aren't hashed into the pod spec, so a change doesn't roll them). For `rabbitmq-definitions`, bump `sensorgrid/definitions-revision` in the prod overlay in the same commit: RabbitMQ reads its definitions only at start, and Argo CD then rolls its pod. MongoDB's passwords are set when its volume is first created; changing them later also needs `db.changeUserPassword` in MongoDB.
 
 Back up the controller's private key, outside git: without it a rebuilt cluster can't decrypt anything in `secrets/`.
+
+**Alerts.** Production has its own Prometheus, Alertmanager and kube-state-metrics (`k8s/components/monitoring`, included by the prod overlay), and sends to the same Telegram chat as the Kafka path; each message carries `namespace="sensorgrid"`. Prometheus reads RabbitMQ's `rabbitmq_prometheus` plugin (queue depth, consumers, acks, dead letters) and kube-state-metrics (ready replicas, restarts, OOM kills, the backup CronJob). kube-state-metrics has a Role for this namespace only, because Argo CD's project allows no cluster-wide objects. The rules (`alerts.yml`):
+
+| Alert                                                         | When                                                                                                                                                             |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `IngestNotStoring` (critical)                                 | telegrams waiting and none acked for 10 min. The ingest acks only what it stored, so this means MongoDB is down or refusing writes, or every ingest pod is stuck |
+| `IngestNoConsumers` (critical)                                | no consumer on `sensorgrid.telegrams` for 2 min                                                                                                                  |
+| `MongoDown`, `RabbitMQDown`, `WorkloadUnavailable` (critical) | MongoDB or RabbitMQ not ready, or the API or ingest with no available pod, for 2 min                                                                             |
+| `ContainerOOMKilled` (critical)                               | any container killed at its memory limit, as MongoDB was at 20,000 telegrams/s in the load test                                                                  |
+| `ContainerRestarting`                                         | more than 2 restarts in 15 min                                                                                                                                   |
+| `TelegramBacklog`                                             | over 10,000 telegrams ready for 5 min (under 1,000 at 5,000/s in the load test)                                                                                  |
+| `TelegramsDeadLettered`                                       | anything in `sensorgrid.telegrams.dead`; repeats every 4 hours until it's moved back                                                                             |
+| `BackupMissing`                                               | no successful `mongo-backup` run in 26 hours                                                                                                                     |
+| `MonitoringTargetDown`                                        | a scrape target down for 5 min                                                                                                                                   |
+
+The pages: `kubectl --context kiri -n sensorgrid port-forward svc/prometheus 9090` (Alerts) and `svc/alertmanager 9093`. Checked on 24 December, on `sensorgrid-dev` before production:
+
+- With the ingest scaled to 0, `IngestNoConsumers` and `WorkloadUnavailable` fired after about 2 minutes. 5 telegrams published then fired `IngestNotStoring` about 10 minutes after they arrived.
+- A pod that ran past its 16 MiB limit fired `ContainerOOMKilled`.
+- Everything reached Telegram (no failed notifications) and resolved once the ingest was back.
+
+Not covered: disk space on the volumes (that needs the kubelet's metrics, which would need cluster-wide read access), and Prometheus or Alertmanager themselves going down, since nothing watches them.
 
 ```bash
 kubectl --context kiri -n kube-system get secret -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml > sealed-secrets-key.yaml

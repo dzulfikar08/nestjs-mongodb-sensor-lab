@@ -1,0 +1,15 @@
+# Metrics and alerts for the RabbitMQ path, included by overlays/prod. Prometheus scrapes
+# RabbitMQ's own plugin (queue depth, consumers, acks, dead letters) and kube-state-metrics
+# (ready replicas, restarts, OOM kills, the backup CronJob). Alertmanager sends every alert
+# to the Telegram chat the Kafka path uses. The overlay must provide the Secret
+# alertmanager-telegram (bot_token, chat_id): prod commits it sealed for its namespace.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - monitoring.yaml
+  - network-policy.yaml
+configMapGenerator:
+  - name: prometheus-config
+    files: [prometheus.yml, alerts.yml]
+  - name: alertmanager-config
+    files: [alertmanager.yml]
