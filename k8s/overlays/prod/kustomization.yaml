@@ -22,6 +22,15 @@ patches:
       - op: add
         path: /spec/template/metadata/annotations
         value: { sensorgrid/definitions-revision: '2' }
+  # 2 GiB instead of the base's 1 GiB. In the load test (README, "Load: what breaks first"),
+  # MongoDB was OOM-killed at 1 GiB near 20,000 telegrams/s; RabbitMQ held the backlog, but
+  # nothing was stored until it came back. Normal use is ~150 MiB, so the request stays put.
+  # The WiredTiger cache stays at 0.25 GB: that test filled the memory outside the cache.
+  - target: { kind: StatefulSet, name: mongo }
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/memory
+        value: 2Gi
 images:
   # newTag is the commit the image was built from. CI's release job sets it (and newName and
   # the digest) on the deploy branch after each green build of main. On main these values
