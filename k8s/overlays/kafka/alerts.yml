@@ -50,6 +50,30 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: '{{ $value | printf "%.0f" }} Kafka partitions are under-replicated'
+      - alert: MosquittoDroppingMessages
+        # The broker threw telegrams away: a bridge's queue reached max_queued_messages
+        # (a bridge down or far behind), or the broker restarted with no persistence.
+        # Gateways never notice (their PUBACK came long before), so this is the only sign.
+        expr: increase(mosquitto_publish_messages_dropped_total[5m]) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: Mosquitto dropped {{ $value | printf "%.0f" }} messages in 5 minutes
+      - alert: MosquittoQueueGrowing
+        # Messages waiting in the broker for the bridges. A quarter of max_queued_messages
+        # (200,000, mosquitto.conf): there is time to act before anything is dropped.
+        expr: mosquitto_store_messages > 50000
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: Mosquitto holds {{ $value | printf "%.0f" }} messages; it drops past 200,000 per bridge
+      - alert: MosquittoMetricsStale
+        # The sidecar runs but gets no $SYS updates: Mosquitto is down or its localhost
+        # listener is gone. (A sidecar that can't be scraped is MonitoringTargetDown.)
+        expr: mosquitto_up == 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: No $SYS updates from Mosquitto for over a minute
       - alert: MonitoringTargetDown
         expr: up == 0
         for: 5m

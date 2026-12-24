@@ -26,7 +26,8 @@ spec:
     - to: [{ podSelector: { matchLabels: { app: kafka } } }]
       ports: [{ port: 9093 }, { port: 9094 }]
 ---
-# Gateways reach the broker (MQTT over TLS); it reaches nothing.
+# Gateways reach the broker (MQTT over TLS); Prometheus scrapes its metrics sidecar
+# (src/broker-metrics.ts, which reads $SYS over localhost). It reaches nothing.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -37,6 +38,8 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
     - ports: [{ port: 8883 }]
+    - from: [{ podSelector: { matchLabels: { app: prometheus } } }]
+      ports: [{ port: 9234 }]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -121,7 +124,7 @@ spec:
     - to: [{ podSelector: { matchLabels: { app: garage } } }]
       ports: [{ port: 3903 }]
 ---
-# Prometheus scrapes Flink and kafka-exporter; its web UI is open in the namespace like
+# Prometheus scrapes Flink, kafka-exporter and Mosquitto's metrics sidecar; its web UI is open in the namespace like
 # Flink's.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -138,6 +141,8 @@ spec:
       ports: [{ port: 9249 }]
     - to: [{ podSelector: { matchLabels: { app: kafka-exporter } } }]
       ports: [{ port: 9308 }]
+    - to: [{ podSelector: { matchLabels: { app: mosquitto } } }]
+      ports: [{ port: 9234 }]
     - to: [{ podSelector: { matchLabels: { app: alertmanager } } }]
       ports: [{ port: 9093 }]
 ---

@@ -9,6 +9,7 @@ spec:
   selector: { app: mosquitto }
   ports:
     - { name: mqtts, port: 8883 }
+    - { name: metrics, port: 9234 } # the broker-metrics sidecar, for Prometheus
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -39,8 +40,8 @@ spec:
             - /bin/sh
             - -c
             - >-
-              cp /users/passwd /tls/tls.crt /tls/tls.key /config/acl /secrets/ &&
-              chmod 600 /secrets/passwd /secrets/tls.key /secrets/acl &&
+              cp /users/passwd /tls/tls.crt /tls/tls.key /config/acl /config/sys-acl /secrets/ &&
+              chmod 600 /secrets/passwd /secrets/tls.key /secrets/acl /secrets/sys-acl &&
               mosquitto_passwd -U /secrets/passwd
           resources:
             requests: { cpu: 10m, memory: 16Mi }
@@ -61,9 +62,12 @@ spec:
           image: eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
           ports:
             - { name: mqtts, containerPort: 8883 }
+          # Each bridge may queue 200,000 telegrams (mosquitto.conf): with both full,
+          # Mosquitto used 239 MiB (24 December), too close to the old 256 MiB limit. An
+          # OOM kill would lose the whole queue (persistence false).
           resources:
             requests: { cpu: 20m, memory: 32Mi }
-            limits: { memory: 256Mi }
+            limits: { memory: 512Mi }
           readinessProbe:
             tcpSocket: { port: mqtts }
             periodSeconds: 5
@@ -74,6 +78,25 @@ spec:
           volumeMounts:
             - { name: config, mountPath: /mosquitto/config }
             - { name: secrets, mountPath: /mosquitto/secrets }
+        # Mosquitto's $SYS counters for Prometheus (src/broker-metrics.ts): dropped and
+        # queued messages, which nothing else would show (alerts.yml).
+        - name: broker-metrics
+          image: sensorgrid
+          command: [bun, dist/broker-metrics.js]
+          ports:
+            - { name: metrics, containerPort: 9234 }
+          resources:
+            requests: { cpu: 5m, memory: 32Mi }
+            limits: { memory: 96Mi }
+          readinessProbe:
+            httpGet: { path: /metrics, port: metrics }
+            periodSeconds: 10
+          securityContext:
+            runAsUser: 1000 # the image's bun user (the pod's default is Mosquitto's)
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
       volumes:
         - { name: config, configMap: { name: mosquitto-config } }
         - { name: users, secret: { secretName: mosquitto-users } }
