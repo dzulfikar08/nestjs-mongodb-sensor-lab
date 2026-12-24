@@ -14,6 +14,7 @@ spec:
     - { name: amqp, port: 5672 }
     - { name: mqtt, port: 1883 }
     - { name: management, port: 15672 }
+    - { name: metrics, port: 15692 } # rabbitmq_prometheus; only Prometheus may reach it
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -64,6 +65,7 @@ spec:
             - { name: amqp, containerPort: 5672 }
             - { name: mqtt, containerPort: 1883 }
             - { name: management, containerPort: 15672 }
+            - { name: metrics, containerPort: 15692 }
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: { drop: [ALL] }

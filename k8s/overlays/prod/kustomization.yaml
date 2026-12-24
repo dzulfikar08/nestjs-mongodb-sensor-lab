@@ -14,6 +14,11 @@ resources:
   # GATEWAY_PASSWORD and ADMIN_PASSWORD for RabbitMQ (the definitions hold only hashes).
   # No pod reads it: it's where an operator looks them up.
   - secrets/rabbitmq-users.yaml
+  # Telegram bot token and chat id for Alertmanager (the same chat as the Kafka path).
+  - secrets/alertmanager-telegram.yaml
+# Prometheus, Alertmanager and kube-state-metrics: alerts to Telegram (README, "Production").
+components:
+  - ../../components/monitoring
 patches:
   # RabbitMQ reads its definitions only at start, and a sealed Secret's name has no
   # content hash. Bump this when you reseal rabbitmq-definitions; Argo CD then rolls the pod.
