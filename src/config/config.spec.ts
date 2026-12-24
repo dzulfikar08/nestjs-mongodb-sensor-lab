@@ -55,6 +55,12 @@ describe('ingest config', () => {
     expect(() => load({ INGEST_SOURCE: 'nats' })).toThrow();
   });
 
+  it('caps waiting MQTT telegrams at a hundred batches by default', () => {
+    expect(load({}).mqttMaxPending).toBe(50_000);
+    expect(load({ INGEST_BATCH: '1000' }).mqttMaxPending).toBe(100_000);
+    expect(load({ INGEST_MAX_PENDING: '0' }).mqttMaxPending).toBe(0);
+  });
+
   it('prefetches ten batches by default', () => {
     const c = load({
       INGEST_SOURCE: 'amqp',

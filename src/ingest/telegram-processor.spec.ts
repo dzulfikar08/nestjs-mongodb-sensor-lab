@@ -75,6 +75,32 @@ const telegram = (senderId: string, data: string, receivedAt?: string) =>
 const at = '2026-12-23T10:00:00.000Z';
 
 describe('TelegramProcessor', () => {
+  it('counts readings waiting to be stored and reports each batch', async () => {
+    const { processor, stored, failNextBatch } = setup();
+    let batches = 0;
+    processor.onBatchDone = () => batches++;
+    const done = [1, 2, 3].map((i) =>
+      processor.handle(
+        'gw-1',
+        telegram(KNOWN, '0000800A', `2026-12-23T10:00:0${i}.000Z`),
+      ),
+    );
+    await Promise.resolve(); // let the device lookups settle
+    await Promise.resolve();
+    expect(processor.waiting).toBe(3);
+    await Promise.all(done);
+    expect(stored).toHaveLength(3);
+    expect(processor.waiting).toBe(0);
+    expect(batches).toBe(1);
+
+    // A failed batch is reported too, so a paused listener never waits forever.
+    failNextBatch();
+    const failed = processor.handle('gw-1', telegram(KNOWN, '0000800A', at));
+    await expect(failed).rejects.toThrow('MongoDB is down');
+    expect(processor.waiting).toBe(0);
+    expect(batches).toBe(2);
+  });
+
   it('drops another gateway copy in memory mode', async () => {
     const { processor, stored } = setup({ dedupe: 'memory' });
     const first = processor.handle('gw-1', telegram(KNOWN, '0000800A', at));

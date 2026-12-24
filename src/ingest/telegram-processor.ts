@@ -58,6 +58,10 @@ export class TelegramProcessor implements OnModuleDestroy {
   )[] = [];
   private batchDone = batchPromise();
   private timer?: NodeJS.Timeout;
+  // Readings in the batch being written now.
+  private writing = 0;
+  // Called after each batch, stored or failed (the MQTT listener reads again then).
+  onBatchDone?: () => void;
   private flushing: Promise<void> = Promise.resolve();
   private readonly cache = new Map<
     string,
@@ -82,6 +86,10 @@ export class TelegramProcessor implements OnModuleDestroy {
     flushes: 0,
     firstReceivedAt: 0, // epoch ms, for measuring drains
     lastFlushAt: 0,
+    // MQTT listener: how often, and for how long in all, it stopped reading because
+    // INGEST_MAX_PENDING telegrams were waiting.
+    readPauses: 0,
+    readPausedMs: 0,
   };
 
   constructor(
@@ -145,6 +153,13 @@ export class TelegramProcessor implements OnModuleDestroy {
     else
       this.timer ??= setTimeout(() => void this.flush(), this.config.flushMs);
     return done;
+  }
+
+  // Readings buffered or being written: what INGEST_MAX_PENDING bounds. Telegrams still
+  // waiting for their device lookup are not counted; there are few, and they wait on one
+  // query per device.
+  get waiting(): number {
+    return this.buffer.length + this.writing;
   }
 
   // Flushes run one after another, so two batches never race.
@@ -250,6 +265,7 @@ export class TelegramProcessor implements OnModuleDestroy {
     this.windowEntries = [];
     this.batchDone = batchPromise();
     if (batch.length === 0) return done.resolve();
+    this.writing = batch.length;
     try {
       const stored = await this.writer.insertBatch(batch);
       const duplicates = batch.length - stored.length;
@@ -270,6 +286,9 @@ export class TelegramProcessor implements OnModuleDestroy {
       this.forget(entries);
       done.reject(err as Error);
       return;
+    } finally {
+      this.writing = 0;
+      this.onBatchDone?.();
     }
     // After the batch is done, so a failed check never fails (or redelivers) a stored
     // batch; a crossing in it is then not sent. In the flush chain, so this pod checks

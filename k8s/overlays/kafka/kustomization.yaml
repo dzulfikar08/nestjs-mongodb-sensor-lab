@@ -32,7 +32,7 @@ resources:
   - network-policy.yaml
 configMapGenerator:
   - name: mosquitto-config
-    files: [mosquitto.conf, acl=mosquitto.acl]
+    files: [mosquitto.conf, acl=mosquitto.acl, sys-acl=mosquitto-sys.acl]
   - name: kafka-config
     files:
       - kafka-server.properties

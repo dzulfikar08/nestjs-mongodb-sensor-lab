@@ -1,0 +1,3 @@
+# The localhost listener (mosquitto.conf): anonymous clients, i.e. the metrics sidecar,
+# may read the broker's $SYS counters. Nothing else.
+topic read $SYS/#

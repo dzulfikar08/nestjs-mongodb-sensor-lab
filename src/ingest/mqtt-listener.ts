@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { connect, MqttClient } from 'mqtt';
 import { holdAcks } from '@/common/mqtt-acks.js';
+import { pauseReads } from '@/common/mqtt-pause.js';
 import { ingestConfig, type IngestConfig } from '@/config/ingest.config.js';
 import { TELEGRAM_TOPIC } from './telegram.js';
 import { TelegramProcessor } from './telegram-processor.js';
@@ -54,6 +55,28 @@ export class MqttListener
     const written = new Map<number, Promise<void>>();
     // Holds each PUBACK until the telegram is stored (src/common/mqtt-acks.ts).
     if (ackAfterWrite) holdAcks(client, written);
+    // Stops reading while too many readings wait to be stored (INGEST_MAX_PENDING) and
+    // reads again at half, checked after every batch (src/common/mqtt-pause.ts).
+    const max = this.config.mqttMaxPending;
+    const stats = this.processor.stats;
+    if (max)
+      this.processor.onBatchDone = pauseReads(
+        client,
+        () => this.processor.waiting,
+        max,
+        {
+          paused: () => {
+            stats.readPauses++;
+            this.log.warn(
+              `${this.processor.waiting} readings waiting to be stored: stopped reading MQTT until half of them are`,
+            );
+          },
+          resumed: (ms) => {
+            stats.readPausedMs += ms;
+            this.log.log(`reading MQTT again after ${ms} ms`);
+          },
+        },
+      );
     client.on('message', (topic, payload, packet) => {
       const gatewayId = topic.split('/')[1];
       const done = this.processor.handle(gatewayId, payload);
