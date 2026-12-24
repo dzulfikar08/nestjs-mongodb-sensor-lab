@@ -58,9 +58,9 @@ src/
   profiles/    decoders for four equipment profiles, with tests
   health/      /health (liveness) and /ready (MongoDB reachable)
 bench/         the benchmarks, their results and notes
-scripts/       demo seed and gateway simulator
+scripts/       demo seed, gateway simulator, the sharding and load labs
 flink/         the Flink job (Java, Maven): room stats and door alerts from the readings topic
-infra/         Mosquitto, RabbitMQ and Kafka config
+infra/         Mosquitto, RabbitMQ and Kafka config, a sharded MongoDB cluster for the lab
 k8s/           Kubernetes: kustomize base, dev and kafka (Skaffold) and prod (Argo CD) overlays
 skaffold.yaml  the dev loop on Kiri's k3s
 ```
@@ -217,6 +217,55 @@ The body is `{"type": "threshold.crossed", "timestamp": ..., "data": {"webhookId
   | `readings_hourly`             | 696 rows fetched through `{tenantId, deviceId, hour}`, 1 ms | 6–11 ms       |
 
   Both returned the same 696 hourly and 29 daily points. The time series is already compact (one bucket per device and hour at this rate), so the saving is in unpacking and grouping 41,760 readings, not in reading them from disk. The first rollup of all 864,000 readings took under 2 seconds.
+
+## Sharding `readings`
+
+If `readings` outgrew one server, the shard key would be `{ "meta.tenantId": 1, "meta.deviceId": 1 }`. It is not `ts` alone, because that sends every new reading to one shard. Measured on a small cluster, not run in production: MongoDB here is one server.
+
+- **What a time-series collection allows.** Only the `metaField`, its subfields and the `timeField`. The `timeField` must be last and ranged, and since MongoDB 8.0 a key containing it is deprecated ([limitations](https://www.mongodb.com/docs/manual/core/timeseries/timeseries-limitations/)). Zones aren't supported. MongoDB shards the buckets: `ts` becomes `control.min.ts`, `meta.deviceId` stays `meta.deviceId`.
+- **Why not `ts`.** Time only grows, so every new reading sorts after all others and goes to the chunk that ends at `MaxKey`, on one shard. The balancer moves older ranges away, which spreads the storage but not the writes. Reading one device's latest values names no time range, so that query asks every shard.
+- **Why tenant, then device.** Every API read of readings names both (`latest`, `series`), so each one goes to one shard. A tenant's devices sit next to each other, so a whole tenant (an export, a deletion, a dashboard over its devices) touches one or two shards. Writes still spread, because the devices themselves are spread over the chunks.
+- **What it costs.** A new tenant's ObjectId sorts above every existing one, so a new tenant starts in the top chunk until the balancer splits it. A large tenant still spreads, since `deviceId` splits inside it. One device can't be split, but it never needs to be: the benchmarks stored 8.64 million readings in 18.9 MB (bench section 4), so even a device reporting every second stays far below a 128 MB chunk for its 30 days. That is also why `ts` isn't added as a last field.
+- **The other candidate: `{ "meta.deviceId": "hashed" }`.** Even from the first insert, and single-device reads still go to one shard. But anything over a whole tenant asks every shard. It fits better if tenants are few and huge, or if devices are not commissioned in blocks.
+
+**Measured** (`scripts/shard-lab.ts` on `infra/sharding/compose.yml`: MongoDB 8.3.18, a config server and 3 shards, each a one-node replica set, behind one mongos, all in the one Docker VM). For each key: a fresh sharded collection with the app's schema and index; 3 days of history for 1,000 devices of 10 tenants (864,000 readings, chunk size lowered to 1 MB so there is something to balance); a wait until the balancer reports the collection balanced (5 to 60 s); then 60 rounds of one reading per device at the current time, as the ingest writes them, with the balancer paused. Each shard's insert counter says where the live readings went. Counting documents on each shard would also count the copies a migration leaves behind until the range deleter removes them. Then `explain` through mongos shows how many shards each of the app's queries asks. Two runs gave the same distribution.
+
+| Shard key                      | Buckets per shard        | 60,000 live readings, per shard | Latest, one device | Series, one device, 24 h | One tenant, all devices, 24 h | Everyone, last hour (the rollup) |
+| ------------------------------ | ------------------------ | ------------------------------- | -----------------: | -----------------------: | ----------------------------: | -------------------------------: |
+| `ts`                           | 23,000 / 23,000 / 27,000 | **0 / 0 / 100 %**               |           3 shards |                        1 |                             1 |                                1 |
+| `meta.tenantId, meta.deviceId` | 23,360 / 26,280 / 23,360 | 32 / 36 / 32 %                  |                  1 |                        1 |                             2 |                                3 |
+| `meta.deviceId` hashed         | 24,747 / 23,798 / 24,455 | 34 / 33 / 34 %                  |                  1 |                        1 |                             3 |                                3 |
+
+The insert counters showed 61,000 for 60,000 readings on every key; the shares are of what they counted. The live inserts ran at 21,600 to 22,000 readings/s with `ts`, 32,200 to 34,100 with tenant and device, and 36,000 to 39,900 hashed. All three shards share one VM, so a cluster with a machine per shard would separate them more. The app itself started against mongos with no errors (`MONGODB_URI` pointing at it): `device_changes` (capped, followed with a tailable cursor) and the collections with unique indexes stay unsharded on the database's primary shard.
+
+## Load: what breaks first
+
+`bun run demo:sim 2000` breaks nothing. Going higher, the first limit was not a CPU: it was Mosquitto's QoS 1 window to the ingest, at about 70,000 telegrams/s. The rest piled up in Mosquitto's queue. Raising the window on a test broker moved the limit to Node's one thread, at about 100,000/s. MongoDB reached a full core first only with many devices, and the growing batches kept it from falling behind.
+
+**How.** The ingest runs as the benchmarks run it (`node dist/main.js`, defaults: MQTT through Mosquitto, acknowledged on receipt, batches of 500 or 1 s), and `scripts/simulate.ts` publishes from the same machine, 45 s per step. `scripts/load-watch.ts` prints every 5 s: `/ingest/stats` as rates; CPU of the ingest and the simulator (`ps`) and of MongoDB and Mosquitto (their cgroups); the ingest's event-loop delay (`scripts/loop-delay.mjs`, loaded with `node --import`, so the app is unchanged); and Mosquitto's `$SYS` counters (queued and dropped messages). One machine in my home lab (Apple M6, 12 cores; MongoDB and Mosquitto in Docker in a VM with 8 CPUs and 10 GiB), so compare rows with each other, not with `bench/`: the ingest used a quarter of a core at 25,000/s here, where the benchmarks' laptop drained 24,000/s with a whole one (bench section 2). Every 5 s sample is in `docs/results/load.jsonl`; the table shows the range over the steady part of each step.
+
+40 devices (`.demo.json`, what `demo:sim` uses), Mosquitto as in `infra/mosquitto.conf` (`max_inflight_messages 20`):
+
+| Offered/s |        Received/s |   Ingest (Node) |   MongoDB | Mosquitto | Event loop p99 |       Queued in Mosquitto |
+| --------: | ----------------: | --------------: | --------: | --------: | -------------: | ------------------------: |
+|     2,000 |       1,956–1,980 | 0.09–0.12 cores | 0.05–0.08 | 0.03–0.05 |     2.3–2.7 ms |                     ≤ 238 |
+|    10,000 |       9,690–9,923 |       0.23–0.26 | 0.15–0.17 | 0.12–0.15 |     2.2–2.7 ms |                     ≤ 497 |
+|    25,000 |     24,344–24,808 |       0.21–0.26 | 0.20–0.22 | 0.11–0.15 |     2.3–2.4 ms |                   ≤ 1,816 |
+|    50,000 |     47,661–49,486 |       0.44–0.48 | 0.44–0.50 | 0.32–0.40 |     2.1–2.4 ms |                   ≤ 3,771 |
+|   100,000 | **66,205–74,351** |       0.68–0.71 | 0.79–0.83 | 0.41–0.47 |     0.5–0.7 ms | **1,070,283 and growing** |
+
+- **The broker's window to the ingest.** Mosquitto sends a QoS 1 subscriber at most `max_inflight_messages` unacknowledged messages, here 20. The ingest acks on receipt, so delivery runs at 20 messages per round trip, which here (through the VM's port forwarding) came to about 70,000/s. Nothing was out of CPU. Mosquitto queued the rest for the ingest (a million messages after 45 s) and would start dropping at `max_queued_messages`, 2,000,000 here, 1,000 in Mosquitto's own default. Publishers don't notice: their PUBACK came from the broker long before. When the simulator stopped, the ingest drained the queue at 77,000 to 81,000/s, faster with no publishing to share the broker with.
+- **Raising the window** (a second Mosquitto on another port, `max_inflight_messages 1000`; `infra/mosquitto.conf` and the benchmarks unchanged). At 100,000/s offered, the ingest kept up: 93,500 to 99,200 received, nothing left in Mosquitto's queue, MongoDB down to 0.14–0.18 cores, because bigger batches mean fewer bucket writes. The cost moved into Node: event-loop p99 31–40 ms (1,000 messages arrive in one go), up to 9,800 telegrams waiting in the batch buffer, 330 to 500 MB of memory. At 200,000/s offered, Node broke: 1.1 to 1.3 cores (its main thread plus garbage collection), 79,000 to 135,000/s stored, event-loop p99 0.2 to 0.65 s, up to 307,000 telegrams in its buffer and 1.75 GB of memory. Mosquitto, at up to 0.99 cores, filled its queue to 2,000,000 and **dropped 2,057,369 messages**.
+- **More devices make MongoDB the busy one** (2,000 devices, seeded with `DEMO_FILE=.demo-2k.json bun run demo:seed 2000`). One reading per device per batch is the time series' worst case (bench section 1). MongoDB reached 0.85–0.98 cores from 25,000/s, about all one serial `insertMany` stream can use. It still didn't fall behind: while one insert runs, the next batch keeps filling, so flushes fell from 19 a second to 4 and each one carried more readings per device. At 50,000/s it kept up with 5,000 to 18,000 telegrams waiting and up to 770 MB in Node; at 100,000/s with the wider window, Node's event loop gave out first again (p99 up to 338 ms, 1.25 GB).
+
+| 2,000 devices |    Received/s | Ingest (Node) |       MongoDB | Flushes/s | Waiting in the buffer | Event loop p99 |
+| ------------: | ------------: | ------------: | ------------: | --------: | --------------------: | -------------: |
+|         2,000 |   1,938–1,979 |     0.11–0.19 |     0.16–0.21 |   5.9–6.3 |                 ≤ 478 |     4.3–5.5 ms |
+|        10,000 |   9,707–9,909 |     0.29–0.35 |     0.34–0.42 | 18.4–19.0 |                 ≤ 484 |     4.1–5.6 ms |
+|        25,000 | 24,301–24,861 |     0.29–0.31 | **0.85–0.98** | 13.7–23.8 |               ≤ 3,315 |     2.9–4.4 ms |
+|        50,000 | 48,064–49,472 |     0.51–0.60 |     0.88–0.98 |   3.6–6.6 |              ≤ 18,273 |    8.8–18.9 ms |
+
+**What I'd change, and haven't.** The defaults stay as the benchmarks measured them. With acknowledgement on receipt, nothing bounds the ingest's buffer: that is how it reached 1.75 GB, and on k8s that is an OOM kill and a lost buffer. `INGEST_ACK=after-write` bounds it by the broker's window (bench section 5 shows its price). A moderately wider window (100 or 200, not 1,000) plus more ingest instances in an `MQTT_SHARE_GROUP` would raise the ceiling without the event-loop stalls. Production runs the RabbitMQ path, where `AMQP_PREFETCH` already bounds the buffer; this test didn't cover it.
 
 ## RabbitMQ ingest (`INGEST_SOURCE=amqp`)
 
@@ -780,8 +829,8 @@ Look inside with `docker compose exec mongo mongosh sensorgrid`, then for exampl
 5. **Rollups.** Fill a `readings_hourly` collection with `$merge` from a scheduled job (`@nestjs/schedule`) and use it in `series` for ranges over 2 days. Compare `explain()` before and after. _Done: "Hourly rollups"._
 6. **Webhooks.** Let a tenant register a URL and a threshold (for example `co2Ppm > 1000`) and POST when it's crossed. Sign the body with HMAC and retry with backoff. _Done: "Webhooks"._
 7. **Dedupe in memory on Kafka.** The Kafka path keys telegrams by EURID, so all copies of one device's telegrams reach the same instance, and `INGEST_DEDUPE=memory` could replace the MongoDB key (bench section 6 shows why it can't with an MQTT shared subscription). Try it with three ingest pods. What happens to the window during a rebalance? _Answered under "Checked" in "Kafka and Flink"._
-8. **Sharding.** If `readings` were sharded, what would the shard key be, and why not `ts` alone?
-9. **Load.** Run `bun run demo:sim 2000` and watch `/ingest/stats`. What breaks first: the broker, Node's event loop, or MongoDB? Measure before changing anything.
+8. **Sharding.** If `readings` were sharded, what would the shard key be, and why not `ts` alone? _Answered and measured: "Sharding `readings`"._
+9. **Load.** Run `bun run demo:sim 2000` and watch `/ingest/stats`. What breaks first: the broker, Node's event loop, or MongoDB? Measure before changing anything. _Measured: "Load: what breaks first"._
 
 ## Not done on purpose
 
