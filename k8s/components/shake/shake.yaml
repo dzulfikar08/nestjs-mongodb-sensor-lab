@@ -52,6 +52,12 @@ spec:
             - name: SHAKE_API_KEY
               valueFrom: { secretKeyRef: { name: shake, key: SHAKE_API_KEY } }
             # The overlay sets SHAKE_ORIGIN (https://<the public hostname>).
+          # Starting takes a second, but took 24 s on a node busy restarting everything after
+          # a VM crash, and the liveness probe killed it at 30 s: a minute before it counts.
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
           readinessProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 5
