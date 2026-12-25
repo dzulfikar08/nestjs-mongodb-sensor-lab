@@ -1,0 +1,9 @@
+# cloudflared's config. A locally managed tunnel: the routes are here, in git, not in
+# Cloudflare's dashboard. Every hostname whose DNS points at this tunnel reaches the game
+# and nothing else; the network policy enforces the same thing below the config.
+tunnel: 69510055-579a-45f7-ba08-ad3d4340b14f
+credentials-file: /etc/cloudflared/creds/credentials.json
+no-autoupdate: true
+metrics: 0.0.0.0:2000
+ingress:
+  - service: http://shake:8080

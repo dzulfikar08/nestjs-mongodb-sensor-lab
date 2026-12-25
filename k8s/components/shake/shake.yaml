@@ -1,0 +1,115 @@
+# The game (src/shake.ts) and its tunnel connector. Visitors come in through Cloudflare:
+# cloudflared dials out to Cloudflare's edge and forwards requests to the game's Service.
+# Nothing listens on the Mac, the VM or the home network for it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: shake
+spec:
+  selector: { app: shake }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+    - { name: metrics, port: 9091, targetPort: metrics }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shake
+spec:
+  # One: the device pool and the leaderboard live in the process's memory, so two
+  # replicas would hand the same device to two phones. Recreate for the same reason.
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: shake }
+  template:
+    metadata:
+      labels: { app: shake }
+    spec:
+      # No Kubernetes API token: the game has no business with the cluster.
+      automountServiceAccountToken: false
+      # Required, not tidiness: the Service "shake" would otherwise inject SHAKE_PORT=tcp://…
+      # into this pod, and the config refuses a SHAKE_PORT that isn't a number.
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: shake
+          image: sensorgrid
+          command: [bun, dist/shake.js]
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: metrics, containerPort: 9091 }
+          env:
+            - { name: SHAKE_MQTT_URL, value: 'mqtt://rabbitmq:1883' }
+            - { name: SHAKE_MQTT_USERNAME, value: shake }
+            - name: SHAKE_MQTT_PASSWORD
+              valueFrom:
+                { secretKeyRef: { name: shake, key: SHAKE_MQTT_PASSWORD } }
+            - name: SHAKE_API_KEY
+              valueFrom: { secretKeyRef: { name: shake, key: SHAKE_API_KEY } }
+            # The overlay sets SHAKE_ORIGIN (https://<the public hostname>).
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          # Measured: 300 bots at 10 telegrams/s each took 5-10% of a core and 50-75 MB.
+          resources:
+            requests: { cpu: 20m, memory: 64Mi }
+            limits: { cpu: '1', memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shake-tunnel
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: shake-tunnel }
+  template:
+    metadata:
+      labels: { app: shake-tunnel }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532 # the image's nonroot user
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+          args: [tunnel, --config, /etc/cloudflared/config/tunnel.yml, run]
+          ports:
+            - { name: metrics, containerPort: 2000 }
+          # /ready answers 200 once at least one connection to Cloudflare's edge is up.
+          readinessProbe:
+            httpGet: { path: /ready, port: metrics }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /ready, port: metrics }
+            periodSeconds: 30
+            failureThreshold: 4
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: config, mountPath: /etc/cloudflared/config }
+            - { name: creds, mountPath: /etc/cloudflared/creds, readOnly: true }
+      volumes:
+        - { name: config, configMap: { name: shake-tunnel } }
+        - { name: creds, secret: { secretName: shake-tunnel } }

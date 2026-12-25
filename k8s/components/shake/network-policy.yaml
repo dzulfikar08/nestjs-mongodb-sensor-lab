@@ -1,0 +1,66 @@
+# On top of k8s/base/network-policy.yaml (default deny both ways, DNS allowed). The game is
+# the only workload the internet reaches, so each side gets exactly one way in and out:
+#   internet -> Cloudflare -> shake-tunnel (it dials out) -> shake:8080
+#   shake -> rabbitmq:1883 (publish as user shake) and sensorgrid-api:3000 (its tenant's devices)
+# Neither may reach MongoDB, the Kubernetes API, other namespaces, the VM's host (the Mac,
+# 192.168.64.1) or anything else on the home network.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: shake
+spec:
+  podSelector:
+    matchLabels: { app: shake }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: shake-tunnel } } }]
+      ports: [{ port: 8080 }]
+    - from: [{ podSelector: { matchLabels: { app: prometheus } } }]
+      ports: [{ port: 9091 }]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: rabbitmq } } }]
+      ports: [{ port: 1883 }]
+    - to: [{ podSelector: { matchLabels: { app: sensorgrid-api } } }]
+      ports: [{ port: 3000 }]
+---
+# The connector: out to Cloudflare's edge (7844, QUIC or TCP; 443 for its API), to the
+# game, and nothing in. Private ranges are excepted, so "the internet" can't be the Mac
+# or the LAN.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: shake-tunnel
+spec:
+  podSelector:
+    matchLabels: { app: shake-tunnel }
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: shake } } }]
+      ports: [{ port: 8080 }]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+              - 127.0.0.0/8
+      ports:
+        - { port: 7844, protocol: UDP }
+        - { port: 7844, protocol: TCP }
+        - { port: 443, protocol: TCP }
+---
+# Added to the monitoring component's prometheus policy: it may scrape the game's metrics.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prometheus-shake
+spec:
+  podSelector:
+    matchLabels: { app: prometheus }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: shake } } }]
+      ports: [{ port: 9091 }]

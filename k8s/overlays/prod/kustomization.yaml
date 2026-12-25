@@ -19,9 +19,13 @@ resources:
   - secrets/alertmanager-telegram.yaml
   # The shake game's RabbitMQ password and tenant API key (k8s/components/shake).
   - secrets/shake.yaml
+  # The shake game's Cloudflare Tunnel credentials (from `cloudflared tunnel create`).
+  - secrets/shake-tunnel.yaml
 # Prometheus, Alertmanager and kube-state-metrics: alerts to Telegram (README, "Production").
 components:
   - ../../components/monitoring
+  # The public shake game and its tunnel connector (README, "Shake game").
+  - ../../components/shake
 patches:
   # RabbitMQ reads its definitions only at start, and a sealed Secret's name has no
   # content hash. Bump this when you reseal rabbitmq-definitions; Argo CD then rolls the pod.
@@ -39,6 +43,12 @@ patches:
       - op: replace
         path: /spec/template/spec/containers/0/resources/limits/memory
         value: 2Gi
+  # The shake game's WebSocket accepts connections from its own page only.
+  - target: {kind: Deployment, name: shake}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: SHAKE_ORIGIN, value: 'https://shake.dzulfikar.com' }
 images:
   # newTag is the commit the image was built from. CI's release job sets it (and newName and
   # the digest) on the deploy branch after each green build of main. On main these values
@@ -46,5 +56,5 @@ images:
   # file>` shows what runs.
   - name: sensorgrid
     newName: ghcr.io/dzulfikar08/nestjs-mongodb-sensor-lab
-    newTag: 6bf9ab858e5c38749f5769cf887a33d21f89d56e
-    digest: sha256:8df3f2f0d1ab2b5c2f320c6908f0d41075d3ef2340e5f65a693e10f4fe9d0f04
+    newTag: be2dd60cbf797718ff6796ecff6aa27c42fb7e1c
+    digest: sha256:251aec642e7ff0640646cffe966d6d61fd4b20fb8bcc3fceea5e833507d698e9

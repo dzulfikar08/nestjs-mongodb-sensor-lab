@@ -81,3 +81,21 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: Prometheus can't scrape {{ $labels.job }} at {{ $labels.instance }}
+  # The shake game (k8s/components/shake), the public page. Prod includes both components.
+  - name: shake
+    rules:
+      - alert: ShakeCannotPublish
+        # Players are shaking but their telegrams can't reach RabbitMQ.
+        expr: shake_mqtt_connected == 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: The shake game is not connected to RabbitMQ; players' readings are dropped
+      - alert: ShakeFull
+        # Every pool device is taken: new visitors are turned away. Not a fault (the cap is
+        # what protects production), but a sign the post is spreading.
+        expr: shake_players >= shake_devices
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: The shake game has been full for 10 minutes ({{ $value | printf "%.0f" }} phones)

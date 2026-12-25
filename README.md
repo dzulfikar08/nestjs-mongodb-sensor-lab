@@ -56,6 +56,7 @@ src/
   analytics/   the Flink job's results: room stats and alerts, their consumer and API
   bridge/      the MQTT-to-Kafka bridge (its own entry point, src/bridge.ts)
   broker-metrics/  Mosquitto's $SYS counters for Prometheus (its own entry point, src/broker-metrics.ts)
+  shake/       the shake game's rules and page (its own entry point, src/shake.ts)
   profiles/    decoders for five equipment profiles, with tests
   health/      /health (liveness) and /ready (MongoDB reachable)
 bench/         the benchmarks, their results and notes
@@ -654,6 +655,7 @@ k8s/overlays/dev/          namespace sensorgrid-dev, plain lab secrets; deployed
 k8s/overlays/prod/         namespace sensorgrid, sealed secrets, image from GHCR; deployed by Argo CD
 k8s/overlays/kafka/        namespace sensorgrid-kafka: the Kafka and Flink path instead of RabbitMQ; Skaffold profile kafka
 k8s/components/monitoring/ Prometheus, Alertmanager and kube-state-metrics, alerts to Telegram; included by prod
+k8s/components/shake/      the shake game and its Cloudflare Tunnel connector; included by prod
 k8s/platform/sealed-secrets/   the Sealed Secrets controller (pinned release)
 k8s/argocd/install/        Argo CD itself (pinned release)
 k8s/argocd/apps/           what Argo CD deploys: itself, Sealed Secrets, sensorgrid (two AppProjects)
@@ -788,6 +790,8 @@ Back up the controller's private key, outside git: without it a rebuilt cluster 
 | `TelegramsDeadLettered`                                       | anything in `sensorgrid.telegrams.dead`; repeats every 4 hours until it's moved back                                                                             |
 | `BackupMissing`                                               | no successful `mongo-backup` run in 26 hours                                                                                                                     |
 | `MonitoringTargetDown`                                        | a scrape target down for 5 min                                                                                                                                   |
+| `ShakeCannotPublish`                                          | the shake game not connected to RabbitMQ for 2 min: players' readings are dropped                                                                                |
+| `ShakeFull`                                                   | every shake device taken for 10 min: new visitors are turned away (the cap working, and a sign the post is spreading)                                            |
 
 The pages: `kubectl --context kiri -n sensorgrid port-forward svc/prometheus 9090` (Alerts) and `svc/alertmanager 9093`. Checked on 24 December, on `sensorgrid-dev` before production:
 
@@ -800,6 +804,56 @@ Not covered: disk space on the volumes (that needs the kubelet's metrics, which 
 ```bash
 kubectl --context kiri -n kube-system get secret -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml > sealed-secrets-key.yaml
 ```
+
+### Shake game
+
+The one part of the lab open to the internet: a page where a phone becomes a sensor for a 20-second round. The page reads the phone's acceleration and sends its mean and peak every 100 ms; `src/shake.ts` (its own process, `dist/shake.js`) turns each into a telegram of profile `A5-3F-7F` from a pooled device and publishes it to RabbitMQ as gateway `shake`, so it takes the production path: quorum queue, ingest, MongoDB. The page shows which of its readings MongoDB has, read from the devices' `lastValues` (a counter in each telegram), which the ingest sets only after a batch is stored. Its purpose is real traffic: phones on mobile networks that drop, pause in the background and arrive in bursts, which the simulator never produces.
+
+```
+phone ──https──▶ Cloudflare ◀──dials out── shake-tunnel (cloudflared) ──▶ shake:8080
+                                                                           │ MQTT, user "shake"
+                                                    API (its devices) ◀────┤
+                                                                           ▼
+                                                      RabbitMQ ─▶ ingest ─▶ MongoDB
+```
+
+Nothing listens on the Mac, the VM or the home network for it: the connector makes outbound connections to Cloudflare, which brings visitors back through them. What a visitor can reach is the game process, and the game process is built to have nothing worth taking:
+
+- **Four fixed responses.** The page, its script and style, the WebSocket, and `/health`; anything else is 404, any method but GET 405. A Content-Security-Policy allows no inline script and nothing from other sites, and everything the server sends is put on the page with `textContent`.
+- **No secrets that open anything else.** It has no MongoDB password and no Kubernetes token (`automountServiceAccountToken: false`). Its RabbitMQ user may publish to `gateways/shake/telegrams` and nothing else, so even a takeover of the process could not fake another gateway's sensors or read a queue. Its API key is the game tenant's: that tenant's devices, nobody else's.
+- **The network says the same.** `k8s/components/shake/network-policy.yaml`: only the connector reaches the game, and the game reaches RabbitMQ's MQTT port and the API, nothing else: not MongoDB, not the Kubernetes API, not the VM's host (the Mac) or the LAN. The connector may reach the game and public addresses on Cloudflare's ports (7844, 443), private ranges excepted. Both pods run as non-root with a read-only root filesystem and no capabilities (Pod Security "restricted").
+- **Nothing a player types is shown.** Each message is two numbers, clamped to the profile's range. Names are generated (`Brave Gecko 42`).
+
+Every resource has a cap, so a post that spreads costs a bounded amount:
+
+| Limit                               | Default                             | Why                                                                             |
+| ----------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------- |
+| Phones at once (`SHAKE_DEVICES`)    | 300, the pool                       | with 10 telegrams/s each, at most 3,000/s: the load test ran 20,000/s           |
+| Telegrams per phone (`SHAKE_HZ`)    | 10/s (token bucket, bursts of 10)   | more than 100 over the limit in a round and the socket is closed (1008)         |
+| Connections per IP (`SHAKE_PER_IP`) | 4 (Cloudflare's `CF-Connecting-IP`) | the connector is the only way in, so the header can't be forged past Cloudflare |
+| Watchers (`SHAKE_MAX_WATCHERS`)     | 2,000                               | each gets one update a second                                                   |
+| Message size                        | 64 bytes                            | a reading is under 16                                                           |
+| Round (`SHAKE_ROUND_MS`)            | 20 s; idle 5 s                      | frees the device; the one-byte counter must not wrap within a round             |
+| Awaiting RabbitMQ                   | 5,000 telegrams                     | past that, new ones are dropped and counted instead of filling memory           |
+
+The WebSocket refuses other origins (`SHAKE_ORIGIN`). A full pool tells the visitor to watch and try again. One replica only: the pool and the leaderboard live in the process. Prometheus scrapes `shake:9091` (not forwarded by the tunnel): players, telegrams published and confirmed, drops and refusals by reason; `ShakeCannotPublish` and `ShakeFull` above alert on it.
+
+**Set up once.** Commission the pool (300 devices, `FFFE0000` to `FFFE012B`, tenant "Shake game") through the API and seal the tenant's key straight into the Secret, without writing it to disk:
+
+```bash
+kubectl --context kiri -n sensorgrid port-forward svc/sensorgrid-api 3300:3000 &
+SEED_API_URL=http://127.0.0.1:3300 SEED_ADMIN_TOKEN=… bun scripts/shake-setup.ts \
+  | kubectl create secret generic shake -n sensorgrid --from-file=SHAKE_API_KEY=/dev/stdin --dry-run=client -o json \
+  | kubeseal --context kiri --format yaml -n sensorgrid --merge-into k8s/overlays/prod/secrets/shake.yaml
+```
+
+The tunnel: `cloudflared tunnel create sensorgrid-shake`, then seal its credentials file as the Secret `shake-tunnel` (key `credentials.json`), put its id in `k8s/components/shake/tunnel.yml`, and point the hostname at it (a proxied CNAME to `<tunnel id>.cfargotunnel.com`). The routes live in `tunnel.yml`, in git: everything that reaches the tunnel goes to the game.
+
+**Turning it off.** At once: delete the hostname's DNS record in Cloudflare. For good: set the two Deployments to `replicas: 0` in git (Argo CD's `selfHeal` undoes a `kubectl scale` within minutes).
+
+**The data.** Readings go into production's `readings` like any tenant's and expire with them after 30 days. To remove them sooner: `db.readings.deleteMany({ 'meta.tenantId': <the tenant's _id> })`.
+
+**Checked on 25 December**, locally against the compose RabbitMQ and MongoDB with the ingest on `amqp`: 300 bots at 10 Hz played whole rounds, 59,400 telegrams published and 59,400 confirmed, none dropped; the game process used 5 to 10% of a core and 50 to 75 MB. Each bot's last reading (#198 of 198) was found in MongoDB within about 2 s, the poll interval. A bot sending 200 messages a second was cut off with 1008 after 101 drops; a fifth and sixth connection from one IP were refused; with 25 bots and 20 devices, 20 played and 5 were told the game was full; a foreign `Origin` got no WebSocket, a 200-byte message closed the socket with 1009, and a player that sent nothing was dropped after 5 s.
 
 ### Dependency updates
 
