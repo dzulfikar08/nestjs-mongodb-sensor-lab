@@ -42,8 +42,12 @@ const IDLE_MS = 5000;
 // The counter in each telegram is one byte (A5-3F-7F); a round must not wrap it, or the
 // page couldn't tell which of its readings MongoDB has.
 const MAX_SEQ = 255;
-const roundSamples =
-  Math.ceil((config.roundMs / 1000) * config.hz * 1.1) + config.hz;
+// A phone's messages arrive in clumps on a mobile network (and through a port-forward:
+// 3 s of burst let them through where 1 s dropped one in ten), so each phone may send
+// hz × 1.1 a second on average and bursts of 3 seconds' worth.
+const RATE = config.hz * 1.1;
+const BURST = config.hz * 3;
+const roundSamples = Math.ceil((config.roundMs / 1000) * RATE) + BURST;
 if (roundSamples > MAX_SEQ)
   throw new Error(
     `SHAKE_ROUND_MS × SHAKE_HZ allows up to ${roundSamples} telegrams a round; the counter holds ${MAX_SEQ}`,
@@ -192,7 +196,7 @@ function upgrade(
         seq: 0,
         score: 0,
         sent: 0,
-        bucket: new TokenBucket(config.hz * 1.1, config.hz, now),
+        bucket: new TokenBucket(RATE, BURST, now),
         drops: 0,
         recent: [],
         storedSeq: null,

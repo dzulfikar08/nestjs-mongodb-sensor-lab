@@ -829,7 +829,7 @@ Every resource has a cap, so a post that spreads costs a bounded amount:
 | Limit                               | Default                             | Why                                                                             |
 | ----------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------- |
 | Phones at once (`SHAKE_DEVICES`)    | 300, the pool                       | with 10 telegrams/s each, at most 3,000/s: the load test ran 20,000/s           |
-| Telegrams per phone (`SHAKE_HZ`)    | 10/s (token bucket, bursts of 10)   | more than 100 over the limit in a round and the socket is closed (1008)         |
+| Telegrams per phone (`SHAKE_HZ`)    | 10/s (token bucket, bursts of 30)   | more than 100 over the limit in a round and the socket is closed (1008)         |
 | Connections per IP (`SHAKE_PER_IP`) | 4 (Cloudflare's `CF-Connecting-IP`) | the connector is the only way in, so the header can't be forged past Cloudflare |
 | Watchers (`SHAKE_MAX_WATCHERS`)     | 2,000                               | each gets one update a second                                                   |
 | Message size                        | 64 bytes                            | a reading is under 16                                                           |
@@ -854,6 +854,11 @@ The tunnel: `cloudflared tunnel create sensorgrid-shake`, then seal its credenti
 **The data.** Readings go into production's `readings` like any tenant's and expire with them after 30 days. To remove them sooner: `db.readings.deleteMany({ 'meta.tenantId': <the tenant's _id> })`.
 
 **Checked on 25 December**, locally against the compose RabbitMQ and MongoDB with the ingest on `amqp`: 300 bots at 10 Hz played whole rounds, 59,400 telegrams published and 59,400 confirmed, none dropped; the game process used 5 to 10% of a core and 50 to 75 MB. Each bot's last reading (#198 of 198) was found in MongoDB within about 2 s, the poll interval. A bot sending 200 messages a second was cut off with 1008 after 101 drops; a fifth and sixth connection from one IP were refused; with 25 bots and 20 devices, 20 played and 5 were told the game was full; a foreign `Origin` got no WebSocket, a 200-byte message closed the socket with 1009, and a player that sent nothing was dropped after 5 s.
+
+**In production, the same day.** The network policies, from inside each pod: the game reached the API and RabbitMQ's MQTT port, and was refused by MongoDB, RabbitMQ's AMQP and management ports, the Kubernetes API, the Mac (192.168.64.1), the LAN, the internet, Prometheus and the dev namespace; the connector reached the game's port 8080 and public addresses on 443, and was refused by the game's metrics port and everything internal. Five bots through a port-forward played rounds into production's MongoDB, each reading there about 1 s after it was sent. Two things they found:
+
+- **"Last seen" went backwards.** The page counted a phone's stored readings, and the count sometimes dropped by 2 to 4 at the end of a round. Ingest pods write batches in parallel, and `recordLastSeen` overwrote a device's last-seen time and values whatever their age, so a pod finishing an older batch after another pod stored a newer one moved every affected device back in time. Every real sensor's "current state" had the same flaw; a sensor that sends every few minutes just never showed it. It now updates only forward (`lastSeenFilter` in `src/devices/devices.service.ts`, and an e2e test).
+- **The rate limit dropped honest readings.** Through the port-forward, messages arrived in clumps and the token bucket (bursts of 1 s) dropped 90 of 1,000; a mobile network clumps the same way. Bursts are now 3 s.
 
 ### Dependency updates
 

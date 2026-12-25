@@ -143,6 +143,50 @@ describe('tenant isolation (e2e)', () => {
     await http.post(`/devices/${eurid}/restore`).set(a).expect(404);
   });
 
+  it('moves "last seen" only forward when batches finish out of order', async () => {
+    const http = request(server());
+    const key = {
+      'x-api-key': (
+        (
+          await http
+            .post('/tenants')
+            .set(admin)
+            .send({ name: 'LS' })
+            .expect(201)
+        ).body as Tenant
+      ).apiKey,
+    };
+    const eurid = '0501E0E0';
+    await http
+      .post('/devices')
+      .set(key)
+      .send({ eurid, eep: 'A5-02-05', name: 'Hall' })
+      .expect(201);
+    const devices = app.get(DevicesService);
+    const seen = async () =>
+      (await http.get(`/devices/${eurid}`).set(key).expect(200)).body as {
+        lastSeenAt?: string;
+        lastValues?: Record<string, number>;
+      };
+    const at = (s: number) => new Date(Date.UTC(2026, 11, 25, 0, 0, s));
+
+    // First reading: the device had none.
+    await devices.recordLastSeen([
+      { eurid, at: at(10), values: { temperatureC: 20 } },
+    ]);
+    expect((await seen()).lastValues).toEqual({ temperatureC: 20 });
+    // A newer batch from one pod, then an older one another pod finished later.
+    await devices.recordLastSeen([
+      { eurid, at: at(20), values: { temperatureC: 22 } },
+    ]);
+    await devices.recordLastSeen([
+      { eurid, at: at(15), values: { temperatureC: 21 } },
+    ]);
+    const s = await seen();
+    expect(s.lastSeenAt).toBe(at(20).toISOString());
+    expect(s.lastValues).toEqual({ temperatureC: 22 });
+  });
+
   it('drops the unique index from before soft delete', async () => {
     const devices = app
       .get<Connection>(getConnectionToken())
