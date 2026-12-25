@@ -19,9 +19,13 @@ resources:
   - secrets/alertmanager-telegram.yaml
   # The shake game's RabbitMQ password and tenant API key (k8s/components/shake).
   - secrets/shake.yaml
+  # The shake game's Cloudflare Tunnel credentials (from `cloudflared tunnel create`).
+  - secrets/shake-tunnel.yaml
 # Prometheus, Alertmanager and kube-state-metrics: alerts to Telegram (README, "Production").
 components:
   - ../../components/monitoring
+  # The public shake game and its tunnel connector (README, "Shake game").
+  - ../../components/shake
 patches:
   # RabbitMQ reads its definitions only at start, and a sealed Secret's name has no
   # content hash. Bump this when you reseal rabbitmq-definitions; Argo CD then rolls the pod.
@@ -39,6 +43,12 @@ patches:
       - op: replace
         path: /spec/template/spec/containers/0/resources/limits/memory
         value: 2Gi
+  # The shake game's WebSocket accepts connections from its own page only.
+  - target: { kind: Deployment, name: shake }
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: SHAKE_ORIGIN, value: 'https://shake.dzulfikar.com' }
 images:
   # newTag is the commit the image was built from. CI's release job sets it (and newName and
   # the digest) on the deploy branch after each green build of main. On main these values

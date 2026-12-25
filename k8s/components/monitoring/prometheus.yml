@@ -24,3 +24,7 @@ scrape_configs:
   - job_name: kube-state-metrics
     static_configs:
       - targets: ['kube-state-metrics:8080']
+  # The shake game's process (k8s/components/shake): players, telegrams, refusals.
+  - job_name: shake
+    static_configs:
+      - targets: ['shake:9091']

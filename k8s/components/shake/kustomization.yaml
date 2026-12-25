@@ -1,0 +1,14 @@
+# The shake game (README, "Shake game"): the public page where phones become sensors, and
+# the Cloudflare Tunnel connector that brings visitors to it. Included by overlays/prod.
+# The overlay must provide two Secrets, sealed for its namespace:
+#   shake         SHAKE_MQTT_PASSWORD (RabbitMQ user shake), SHAKE_API_KEY (the game's tenant)
+#   shake-tunnel  credentials.json (from `cloudflared tunnel create`)
+# and the game's origin (SHAKE_ORIGIN) in a patch.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - shake.yaml
+  - network-policy.yaml
+configMapGenerator:
+  - name: shake-tunnel
+    files: [tunnel.yml]
