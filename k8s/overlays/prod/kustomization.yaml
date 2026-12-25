@@ -11,11 +11,14 @@ resources:
   - secrets/sensorgrid-env.yaml
   - secrets/mongo-credentials.yaml
   - secrets/rabbitmq-definitions.yaml
-  # GATEWAY_PASSWORD and ADMIN_PASSWORD for RabbitMQ (the definitions hold only hashes).
+  # GATEWAY_PASSWORD, ADMIN_PASSWORD and SHAKE_PASSWORD for RabbitMQ (the definitions hold
+  # only hashes).
   # No pod reads it: it's where an operator looks them up.
   - secrets/rabbitmq-users.yaml
   # Telegram bot token and chat id for Alertmanager (the same chat as the Kafka path).
   - secrets/alertmanager-telegram.yaml
+  # The shake game's RabbitMQ password and tenant API key (k8s/components/shake).
+  - secrets/shake.yaml
 # Prometheus, Alertmanager and kube-state-metrics: alerts to Telegram (README, "Production").
 components:
   - ../../components/monitoring
@@ -26,7 +29,7 @@ patches:
     patch: |-
       - op: add
         path: /spec/template/metadata/annotations
-        value: { sensorgrid/definitions-revision: '2' }
+        value: { sensorgrid/definitions-revision: '3' }
   # 2 GiB instead of the base's 1 GiB. In the load test (README, "Load: what breaks first"),
   # MongoDB was OOM-killed at 1 GiB near 20,000 telegrams/s; RabbitMQ held the backlog, but
   # nothing was stored until it came back. Normal use is ~150 MiB, so the request stays put.

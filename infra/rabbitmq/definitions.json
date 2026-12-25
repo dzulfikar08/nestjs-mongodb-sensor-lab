@@ -14,6 +14,12 @@
       "tags": []
     },
     {
+      "name": "shake",
+      "password_hash": "VIuRKcYyu10k2FZuJwb2admWMRlYQt9kad4z3rwV5v5W1Y6U",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    },
+    {
       "name": "admin",
       "password_hash": "nVvnozOEQABtmQJKqCKTNZY0uXKSSit3JaMagdcV5Qaok8Ip",
       "hashing_algorithm": "rabbit_password_hashing_sha256",
@@ -41,6 +47,13 @@
       "read": "^$"
     },
     {
+      "user": "shake",
+      "vhost": "/",
+      "configure": "^$",
+      "write": "^amq\\.topic$",
+      "read": "^$"
+    },
+    {
       "user": "admin",
       "vhost": "/",
       "configure": ".*",
@@ -54,6 +67,13 @@
       "vhost": "/",
       "exchange": "amq.topic",
       "write": "^gateways\\.[^.]+\\.telegrams$",
+      "read": "^$"
+    },
+    {
+      "user": "shake",
+      "vhost": "/",
+      "exchange": "amq.topic",
+      "write": "^gateways\\.shake\\.telegrams$",
       "read": "^$"
     }
   ],

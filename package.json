@@ -9,7 +9,7 @@
   "scripts": {
     "start": "bun src/main.ts",
     "start:dev": "bun --watch src/main.ts",
-    "build": "bun build src/main.ts src/bridge.ts src/broker-metrics.ts --target bun --packages external --outdir dist",
+    "build": "bun build src/main.ts src/bridge.ts src/broker-metrics.ts src/shake.ts --target bun --packages external --outdir dist",
     "start:prod": "bun dist/main.js",
     "start:bridge": "bun src/bridge.ts",
     "test:e2e": "bun test --preload ./test/e2e-env.ts ./test/tenancy.e2e-spec.ts",

@@ -25,6 +25,14 @@ describe('decodeTelegram', () => {
     });
   });
 
+  it('decodes A5-3F-7F phone motion (the shake game)', () => {
+    // 49 -> 9.8 m/s² (at rest), 200 -> 40 m/s², counter 7
+    expect(decodeTelegram('A5-3F-7F', 'A5', '31C80708')).toEqual({
+      kind: 'data',
+      values: { accelMs2: 9.8, peakMs2: 40, seq: 7 },
+    });
+  });
+
   it('decodes D5-00-01 contact', () => {
     expect(decodeTelegram('D5-00-01', 'D5', '09')).toEqual({
       kind: 'data',

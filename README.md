@@ -56,7 +56,7 @@ src/
   analytics/   the Flink job's results: room stats and alerts, their consumer and API
   bridge/      the MQTT-to-Kafka bridge (its own entry point, src/bridge.ts)
   broker-metrics/  Mosquitto's $SYS counters for Prometheus (its own entry point, src/broker-metrics.ts)
-  profiles/    decoders for four equipment profiles, with tests
+  profiles/    decoders for five equipment profiles, with tests
   health/      /health (liveness) and /ready (MongoDB reachable)
 bench/         the benchmarks, their results and notes
 scripts/       demo seed, gateway simulator, the sharding and load labs
@@ -830,7 +830,7 @@ Still a single-node lab, on purpose:
 ## The domain in two minutes
 
 - **EURID:** a sensor's 32-bit radio ID, 8 hex digits, printed on the device. It identifies the device in every telegram.
-- **Equipment profile (EEP):** how to read a telegram's data bytes. `A5-09-04` is CO2, humidity and temperature. This lab has four, in `src/profiles/eep.ts`. Check the scaling against the public profile specification before trusting it.
+- **Equipment profile (EEP):** how to read a telegram's data bytes. `A5-09-04` is CO2, humidity and temperature. This lab has five, in `src/profiles/eep.ts` (one, `A5-3F-7F`, is the shake game's phones). Check the scaling against the public profile specification before trusting it.
 - **Telegram types (RORG):** `A5` = 4BS (4 data bytes), `D5` = 1BS (1 byte). Bit 3 of the last byte is the LRN bit: 0 means a teach-in (pairing) telegram, not data.
 - **Commissioning:** a tenant registers a EURID and its profile. Telegrams from unregistered radios are counted, listed for the operator ("Discovered radios") and dropped.
 - **Several gateways** usually hear one telegram, so the same reading arrives more than once.
