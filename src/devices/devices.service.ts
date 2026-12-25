@@ -25,6 +25,15 @@ export interface LastSeen {
   rssi?: number;
 }
 
+// The live device, if it has no last-seen time yet or an older one than this reading's.
+export function lastSeenFilter(u: LastSeen) {
+  return {
+    eurid: u.eurid,
+    ...LIVE,
+    $or: [{ lastSeenAt: null }, { lastSeenAt: { $lt: u.at } }],
+  };
+}
+
 @Injectable()
 export class DevicesService implements OnModuleInit {
   private readonly log = new Logger(DevicesService.name);
@@ -160,7 +169,11 @@ export class DevicesService implements OnModuleInit {
       updates.map((u) => ({
         updateOne: {
           // Live only: a deleted copy of the same radio ID must not get the update.
-          filter: { eurid: u.eurid, ...LIVE },
+          // And only forward in time: ingest pods write batches in parallel, so a pod
+          // can finish an older batch after another pod stored a newer one. Without the
+          // condition, "last seen" went backwards (found by the shake game, whose page
+          // showed a phone's stored readings counting down).
+          filter: lastSeenFilter(u),
           update: {
             $set: { lastSeenAt: u.at, lastValues: u.values, lastRssi: u.rssi },
           },
